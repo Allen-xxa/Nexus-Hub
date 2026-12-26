@@ -2,7 +2,7 @@
 setlocal
 pushd "%~dp0" || exit /b 1
 
-if not exist "node_modules\.bin\tauri.cmd" call npm.cmd ci
+call npm.cmd ci
 if errorlevel 1 goto failed
 call npm.cmd run portable
 if errorlevel 1 goto failed
