@@ -1,0 +1,6 @@
+{
+  "identifier": "workbench",
+  "description": "Listen to native desktop events and focus the workbench after desktop marquee selection.",
+  "windows": ["main"],
+  "permissions": ["core:event:allow-listen", "core:event:allow-unlisten", "core:event:allow-emit-to", "core:webview:allow-set-webview-focus"]
+}
