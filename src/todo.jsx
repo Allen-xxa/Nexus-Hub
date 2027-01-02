@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { activeTodo, dateKey, dateOffset, readTodos, todoLunarLabel, todoSchedule, updateOccurrence, writeTodos } from './todo-state.js';
+import { desktopTooltip } from './file-path-tooltip.js';
 import { storage } from './storage.js';
 import './todo.css';
 
@@ -218,7 +219,7 @@ export function TodoCard({ preview = false, Icon, onPickerChange, todoStore }) {
         onClick={() => child ? setChildDone(task, child.id, !done) : toggleDone(task, !done)} />
       {editing?.id === id ? <input autoFocus className="todo-edit" value={editing.value} onChange={(event) => setEditing({ ...editing, value: event.target.value })}
         onBlur={() => commitEdit(task, child)} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') setEditing(null); }} />
-        : <button type="button" className="todo-title" title="双击编辑" onDoubleClick={() => editTitle(task, child)} onClick={(event) => { if (event.detail === 0) editTitle(task, child); }}>{item.title}</button>}
+        : <button type="button" className="todo-title" {...desktopTooltip('双击编辑')} onDoubleClick={() => editTitle(task, child)} onClick={(event) => { if (event.detail === 0) editTitle(task, child); }}>{item.title}</button>}
       {!child && <>
         {task.children.length > 0 && <><span className="todo-progress"><span style={{ width: `${100 * task.children.filter((item) => item.done).length / task.children.length}%` }} /></span>
           <span className="todo-progress-label">{task.children.filter((item) => item.done).length}/{task.children.length}</span>
@@ -226,11 +227,11 @@ export function TodoCard({ preview = false, Icon, onPickerChange, todoStore }) {
             const next = new Set(previous); next.has(task.id) ? next.delete(task.id) : next.add(task.id); return next;
           })}><span className={`todo-expand-icon${expanded.has(task.id) ? ' is-open' : ''}`}><Icon name="chevron" /></span></button>
         </>}
-        <button type="button" className={`todo-date${task.due && task.due < todayKey() && !done ? ' is-overdue' : ''}`} aria-label={`${task.due ? '修改' : '设置'}日期`} title={task.repeat ? (task.repeat.calendar === 'lunar' ? '农历每年重复' : '公历每年重复') : undefined} onClick={() => openDate(task)}><Icon name="calendar" /><span>{task.due ? shortDate(task.due) : '日期'}</span></button>
-        {!done && <button type="button" className="todo-action" aria-label="添加子待办" title="添加子待办" onClick={() => { setChildFor(task.id); setExpanded((previous) => new Set(previous).add(task.id)); }}><Icon name="add" /></button>}
-        <button type="button" className="todo-action todo-delete" aria-label="删除待办" title="删除待办" onClick={() => deleteTask(task)}><Icon name="trash" /></button>
+        <button type="button" className={`todo-date${task.due && task.due < todayKey() && !done ? ' is-overdue' : ''}`} aria-label={`${task.due ? '修改' : '设置'}日期`} {...desktopTooltip(task.repeat ? (task.repeat.calendar === 'lunar' ? '农历每年重复' : '公历每年重复') : undefined)} onClick={() => openDate(task)}><Icon name="calendar" /><span>{task.due ? shortDate(task.due) : '日期'}</span></button>
+        {!done && <button type="button" className="todo-action" aria-label="添加子待办" {...desktopTooltip('添加子待办')} onClick={() => { setChildFor(task.id); setExpanded((previous) => new Set(previous).add(task.id)); }}><Icon name="add" /></button>}
+        <button type="button" className="todo-action todo-delete" aria-label="删除待办" {...desktopTooltip('删除待办')} onClick={() => deleteTask(task)}><Icon name="trash" /></button>
       </>}
-      {child && !done && <><button type="button" className={`todo-date${child.due && child.due < todayKey() ? ' is-overdue' : ''}`} aria-label={`${child.due ? '修改' : '设置'}子待办日期`} onClick={() => openDate(task, child)}><Icon name="calendar" /><span>{child.due ? shortDate(child.due) : '日期'}</span></button><button type="button" className="todo-action todo-delete" aria-label="删除子待办" title="删除子待办" onClick={() => update(task.id, { children: task.children.filter((item) => item.id !== child.id) })}><Icon name="trash" /></button></>}
+      {child && !done && <><button type="button" className={`todo-date${child.due && child.due < todayKey() ? ' is-overdue' : ''}`} aria-label={`${child.due ? '修改' : '设置'}子待办日期`} onClick={() => openDate(task, child)}><Icon name="calendar" /><span>{child.due ? shortDate(child.due) : '日期'}</span></button><button type="button" className="todo-action todo-delete" aria-label="删除子待办" {...desktopTooltip('删除子待办')} onClick={() => update(task.id, { children: task.children.filter((item) => item.id !== child.id) })}><Icon name="trash" /></button></>}
     </div>;
   };
 

@@ -88,14 +88,18 @@ pub struct AudioState {
     muted: bool,
 }
 
-pub fn audio(change: Option<AudioChange>) -> Result<AudioState, String> {
+pub type AudioFailure = (&'static str, String);
+
+pub fn audio(change: Option<AudioChange>) -> Result<AudioState, AudioFailure> {
     use windows::Win32::{
+        Foundation::RPC_E_CHANGED_MODE,
         Media::Audio::{
             Endpoints::IAudioEndpointVolume, IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia,
             eRender,
         },
         System::Com::{
-            CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+            CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_MULTITHREADED, CoCreateInstance,
+            CoInitializeEx, CoUninitialize,
         },
     };
     if change
@@ -103,36 +107,46 @@ pub fn audio(change: Option<AudioChange>) -> Result<AudioState, String> {
         .and_then(|change| change.level)
         .is_some_and(|level| level > 100)
     {
-        return Err("音量必须在 0 到 100 之间。".into());
+        return Err(("validate", "音量必须在 0 到 100 之间。".into()));
     }
-    let describe = |error: windows::core::Error| format!("无法访问 Windows 输出音量：{error}");
-    // This command runs on a blocking worker, not on the WebView thread.
-    unsafe {
-        CoInitializeEx(None, COINIT_MULTITHREADED)
-            .ok()
-            .map_err(describe)?
+    let describe = |stage| move |error: windows::core::Error| {
+        (stage, format!("无法访问 Windows 输出音量：{error}"))
     };
+    // A reused blocking worker may already be STA; acquire COM in that mode instead.
+    unsafe {
+        let initialized = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let initialized = if initialized == RPC_E_CHANGED_MODE {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED)
+        } else {
+            initialized
+        };
+        initialized.ok().map_err(describe("com_initialize"))?;
+    }
     let result = (|| unsafe {
         let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
+                .map_err(describe("create_enumerator"))?;
         let endpoint: IAudioEndpointVolume = enumerator
-            .GetDefaultAudioEndpoint(eRender, eMultimedia)?
-            .Activate(CLSCTX_ALL, None)?;
+            .GetDefaultAudioEndpoint(eRender, eMultimedia)
+            .map_err(describe("get_default_output"))?
+            .Activate(CLSCTX_ALL, None)
+            .map_err(describe("activate_output"))?;
         if let Some(change) = change {
             if let Some(level) = change.level {
-                endpoint.SetMasterVolumeLevelScalar(f32::from(level) / 100.0, std::ptr::null())?;
+                endpoint.SetMasterVolumeLevelScalar(f32::from(level) / 100.0, std::ptr::null())
+                    .map_err(describe("set_volume"))?;
             }
             if let Some(muted) = change.muted {
-                endpoint.SetMute(muted, std::ptr::null())?;
+                endpoint.SetMute(muted, std::ptr::null()).map_err(describe("set_mute"))?;
             }
         }
         Ok(AudioState {
-            level: (endpoint.GetMasterVolumeLevelScalar()? * 100.0).round() as u8,
-            muted: endpoint.GetMute()?.as_bool(),
+            level: (endpoint.GetMasterVolumeLevelScalar().map_err(describe("read_volume"))? * 100.0).round() as u8,
+            muted: endpoint.GetMute().map_err(describe("read_mute"))?.as_bool(),
         })
     })();
     unsafe { CoUninitialize() };
-    result.map_err(describe)
+    result
 }
 
 #[cfg(test)]
@@ -146,10 +160,28 @@ mod tests {
                 level: Some(101),
                 muted: None
             }))
-            .err()
-            .as_deref(),
-            Some("音量必须在 0 到 100 之间。")
+            .err(),
+            Some(("validate", "音量必须在 0 到 100 之间。".into()))
         );
+    }
+
+    #[test]
+    fn audio_accepts_a_worker_already_initialized_as_sta() {
+        use windows::Win32::System::Com::{
+            COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize,
+        };
+        std::thread::spawn(|| unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok().unwrap();
+            let result = audio(None);
+            let still_sta = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            if still_sta.is_ok() {
+                CoUninitialize();
+            }
+            CoUninitialize();
+            // A machine without a default audio output can still test COM setup.
+            assert_ne!(result.err().as_ref().map(|(stage, _)| *stage), Some("com_initialize"));
+            assert_eq!(still_sta, windows::Win32::Foundation::S_FALSE);
+        }).join().unwrap();
     }
 
     #[test]

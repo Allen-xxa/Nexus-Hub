@@ -38,6 +38,7 @@ fn event(action: usize) -> Option<&'static str> {
         2 => Some("desktop-edit-layout"),
         3 => Some("desktop-open-settings"),
         4 => Some("desktop-exit-workbench"),
+        5 => Some("portable-update-exit"),
         _ => None,
     }
 }
@@ -199,6 +200,9 @@ fn command(exe: &Path, pid: u32, hwnd: usize, action: usize) -> std::ffi::OsStri
 
 pub fn install(pid: u32, hwnd: usize) -> io::Result<()> {
     let exe = std::env::current_exe()?;
+    let mut icon = std::ffi::OsString::from("\"");
+    icon.push(&exe);
+    icon.push("\",0");
     let result = (|| {
         for (action, (name, label)) in ACTIONS.iter().enumerate() {
             let verb = format!(r"{KEY}\shell\{name}");
@@ -212,6 +216,7 @@ pub fn install(pid: u32, hwnd: usize) -> io::Result<()> {
             KEY,
             &[
                 ("MUIVerb", OsStr::new("万象工作台")),
+                ("Icon", &icon),
                 ("SubCommands", OsStr::new("")),
             ],
         )
@@ -326,10 +331,27 @@ mod tests {
         for name in ["group.png", "1.png", "2.png", "3.png", "4.png", "5.png"] {
             assert!(fs::read(appearance.join(name)).unwrap().starts_with(b"\x89PNG\r\n\x1a\n"));
         }
+        // WinRust uses the alpha channel as a mask and rejects opaque PNGs.
+        let mut decoder = png::Decoder::new(io::BufReader::new(fs::File::open(appearance.join("group.png")).unwrap()))
+            .read_info().unwrap();
+        let mut pixels = vec![0; decoder.output_buffer_size().unwrap()];
+        let frame = decoder.next_frame(&mut pixels).unwrap();
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
+        assert_eq!(frame.bit_depth, png::BitDepth::Eight);
+        let mask = &pixels[..frame.buffer_size()];
+        assert!(mask.chunks_exact(4).any(|pixel| pixel[3] == 0));
+        assert!(mask.chunks_exact(4).any(|pixel| pixel[3] == 255));
         assert!(!appearance.join("width.txt").exists());
         drop(menu);
         assert_eq!(fs::read_dir(&root).unwrap().count(), 0);
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn portable_update_has_a_separate_exit_event() {
+        assert_eq!(event(4), Some("desktop-exit-workbench"));
+        assert_eq!(event(5), Some("portable-update-exit"));
+        assert_eq!(event(6), None);
     }
 
     #[test]
@@ -339,7 +361,7 @@ mod tests {
             ["创建盒子", "创建映射盒子", "自定义布局", "设置", "退出应用"]
         );
         assert_eq!(
-            (0..6).filter_map(event).collect::<Vec<_>>(),
+            (0..ACTIONS.len()).filter_map(event).collect::<Vec<_>>(),
             [
                 "desktop-create-panel",
                 "desktop-create-mapped-panel",

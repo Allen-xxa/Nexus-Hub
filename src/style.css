@@ -33,19 +33,8 @@ html, body, #root {
 @media (forced-colors: active) { .selection-marquee { border-color: Highlight; } }
 .workbench[data-file-dragging='true'] .panel-items { scroll-snap-type: none; }
 .panel-title-field { user-select: text; }
-.file-dialog {
-  width: min(360px, calc(100% - 32px));
-  margin: auto;
-  padding: 16px;
-  border: 1px solid rgb(201 228 250 / 35%);
-  border-radius: 10px;
-  background: #182d41;
-  color: inherit;
-  box-shadow: 0 8px 24px rgb(0 0 0 / 40%);
-}
-.file-dialog::backdrop { background: rgb(0 0 0 / 24%); }
-.workbench[data-winrust] > .file-dialog::backdrop { background: transparent; }
 .exit-confirm-dialog {
+  user-select: none;
   width: min(360px, calc(100% - 32px));
   max-width: none;
   max-height: calc(100% - 16px);
@@ -79,8 +68,6 @@ html, body, #root {
   .exit-confirm-dialog, .exit-confirm-actions button { border-color: ButtonText; }
   .exit-confirm-actions button:focus-visible { outline-color: Highlight; }
 }
-.file-dialog form { display: grid; gap: 12px; }
-.file-dialog h2 { font-weight: 600; }
 .file-name-field {
   position: fixed;
   z-index: 4;
@@ -96,8 +83,6 @@ html, body, #root {
 }
 .file-name-field[data-centered='true'] { text-align: center; }
 .file-name-field[data-desktop='true'] { font-size: 12px; }
-.file-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
-.file-dialog-actions button { padding: 4px 10px; }
 
 .container-panel, .placement-preview, .notes-surface[data-floating] { border-radius: var(--panel-radius, 12px); }
 
@@ -368,7 +353,6 @@ button.clock-weather:focus-visible { outline: 2px solid currentColor; outline-of
   .control-panel-power .control, .control-panel-apps .control { min-height: 39px; gap: 2px; padding-block: 2px; line-height: 14px; }
   .control-panel-power svg, .control-panel-apps svg { width: 12px; height: 12px; }
 }
-.file-dialog-actions .control-confirm-action { color: #ffe0e5; border-color: #d5919f; }
 .pomodoro-card {
   container-type: size;
   display: grid;
@@ -611,7 +595,6 @@ button.clock-weather:focus-visible { outline: 2px solid currentColor; outline-of
   background: var(--app-chrome);
   color: #f6faff;
 }
-.layout-monitor { position: absolute; box-shadow: inset 0 0 0 1px #75777a; pointer-events: none; }
 .layout-toolbar {
   grid-column: 1 / -1;
   display: flex;
@@ -690,7 +673,14 @@ button.clock-weather:focus-visible { outline: 2px solid currentColor; outline-of
 .layout-component-add svg { align-self: flex-end; flex: none; margin-block-end: 2px; color: #b9d6ec; }
 .layout-component-add small { color: #adc1d4; white-space: nowrap; font-size: .75rem; font-weight: 400; }
 .layout-workspace { display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 12px; }
+.layout-preview-header { display: grid; gap: 8px; }
 .layout-preview-heading { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; }
+.layout-screen-list { display: flex; flex-wrap: wrap; gap: 6px; }
+.layout-screen { min-height: 32px; padding: 4px 10px; font-size: .8125rem; }
+.layout-screen[aria-pressed='true'], .layout-screen[aria-pressed='true']:hover { border-color: #abd6fb; background: #abd6fb; color: #102337; }
+.layout-screen:disabled { opacity: .55; cursor: default; }
+.layout-taskbar-key { color: #c2d1df; font-size: .8125rem; }
+.layout-taskbar { position: absolute; inset: 0; border-style: solid; border-color: #141922; pointer-events: none; }
 .layout-preview-area { position: relative; min-height: 0; }
 .layout-preview-space { position: absolute; inset: 0; display: grid; place-items: center; }
 .layout-stage {
@@ -747,8 +737,11 @@ button.clock-weather:focus-visible { outline: 2px solid currentColor; outline-of
 .layout-empty { position: absolute; inset: 0; display: grid; place-items: center; padding: 8px; text-align: center; font-size: .875rem; color: #f6faff; pointer-events: none; }
 .layout-empty > span { padding: 8px 14px; border-radius: 8px; background: rgb(14 24 36 / 94%); }
 .layout-message { min-width: 0; font-size: .8125rem; color: #ffd5db; }
+.layout-message:empty { margin-block-start: -8px; }
 @media (forced-colors: active) {
   .layout-stage { outline: 1px solid CanvasText; }
+  .layout-taskbar { border-color: GrayText; forced-color-adjust: none; }
+  .layout-screen[aria-pressed='true'] { border-color: Highlight; background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .layout-canvas .container-panel[data-layout-selected] { outline: 2px solid Highlight; outline-offset: -2px; }
   .layout-canvas .panel-resize::after, .layout-guide::before { background: Highlight; forced-color-adjust: none; }
 }

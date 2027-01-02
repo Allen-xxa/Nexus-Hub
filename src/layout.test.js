@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { desktopDrop, desktopGroupDrop, desktopTiles } from './desktop-tiles.js';
-import { CLOCK_SIZE, combinePanels, defaultLayout, defaultPanelSize, detachPanelPosition, fits, freePosition, groupItems, guidedPlacement, insertManualItems, loadLayout, magneticPlacement, manualItems, MIN_SIZE, newPanelPlacement, outsideStack, panelFrames, panelRect, placement, relocateLayout, removePanel, reorderTabs, rewriteFilePaths, splitPanel, storeLayout, upgradeControlPanel, visiblePanels } from './layout.js';
+import { CLOCK_SIZE, combinePanels, defaultLayout, defaultPanelSize, detachPanelPosition, fits, freePosition, groupItems, guidedGroupPlacement, guidedPlacement, insertManualItems, loadLayout, magneticPlacement, manualItems, MIN_SIZE, newPanelPlacement, outsideStack, panelFrames, panelRect, placement, relocateLayout, removePanel, reorderTabs, rewriteFilePaths, splitPanel, storeLayout, upgradeControlPanel, visiblePanels } from './layout.js';
 
 test('组件预览使用与默认落位相同的尺寸', () => {
   const bounds = { width: 1920, height: 1080 };
@@ -353,6 +353,22 @@ test('编辑器移动时同时对齐两轴，拉开就不显示辅助线，普�
   const offset = [{ ...below, x: 18 }];
   assert.equal(guidedPlacement(nearEdge, offset, bounds).position.x, 18);
   assert.equal(magneticPlacement(nearEdge, offset, bounds).x, 20);
+});
+
+test('整组用最近的实际组件边吸附，保持间距并拒绝让任意成员重叠或越界', () => {
+  const first = { x: 300, y: 100, ...MIN_SIZE };
+  const second = { x: 406, y: 306, ...MIN_SIZE };
+  const target = { x: 410, y: 550, ...MIN_SIZE, width: 260 };
+  const positions = [first, second];
+  assert.deepEqual(guidedGroupPlacement(positions, [target], bounds), {
+    positions: [{ ...first, x: 304 }, { ...second, x: 410 }],
+    guides: [{ axis: 'x', at: 410, from: 306, to: 682 }],
+  });
+  const obstacle = { x: 512, y: 100, ...MIN_SIZE };
+  const blocked = guidedGroupPlacement(positions, [target, obstacle], bounds);
+  assert.deepEqual(blocked.positions, positions);
+  assert.ok(blocked.guides.every(({ at }) => at !== 410));
+  assert.deepEqual(guidedGroupPlacement(positions, [target], { width: 600, height: 900 }), { positions, guides: [] });
 });
 
 test('编辑器仅对齐正在缩放的边，拒绝重叠和低于最小尺寸的对齐', () => {

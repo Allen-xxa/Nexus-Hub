@@ -1,5 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { listen } from '@tauri-apps/api/event';
+import { desktopTooltip } from './file-path-tooltip.js';
 import { cleanNoteHtml, defaultListStyles, listPrefixes, listStyles, noteColors, noteExcerpt, notesKey, readNotes } from './notes.js';
 import { editors, storage } from './storage.js';
 import './notes.css';
@@ -347,7 +348,7 @@ export function NotesCard({ id, Icon, preview = false, sample = false, floating 
     finally { setBusy(false); }
   }
 
-  const action = (name, label, handler, extra = {}) => <button type="button" className="notes-action" title={label} aria-label={label} onClick={handler} {...extra}><Icon name={name} /></button>;
+  const action = (name, label, handler, extra = {}) => <button type="button" className="notes-action" {...desktopTooltip(label)} aria-label={label} onClick={handler} {...extra}><Icon name={name} /></button>;
   const closeList = () => { showList(false); card.current.querySelector('.notes-list-toggle')?.focus(); };
   return <div className="notes-surface" ref={card} data-floating={floating || undefined} onKeyDown={(event) => {
     if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
@@ -358,7 +359,7 @@ export function NotesCard({ id, Icon, preview = false, sample = false, floating 
       {(!preview || sample) && <div className="notes-header-actions">
         {action('notesList', '便笺列表', () => showList(!listOpen), { className: 'notes-action notes-list-toggle', 'aria-controls': `notes-list-${id}`, 'aria-expanded': listOpen })}
         {action('add', '新建便笺', create, { disabled: !ready })}
-        <button type="button" className="notes-action" title="删除当前便笺" aria-label="删除当前便笺" disabled={!note || !ready} onClick={remove}>
+        <button type="button" className="notes-action" {...desktopTooltip('删除当前便笺')} aria-label="删除当前便笺" disabled={!note || !ready} onClick={remove}>
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 3v7m4-7v7" /></svg>
         </button>
         {action('pin', floating ? '取消置顶' : '置顶此卡片', pin, { 'aria-pressed': floating, disabled: busy || !onPin || !ready })}
@@ -400,22 +401,22 @@ export function NotesCard({ id, Icon, preview = false, sample = false, floating 
             }} />}
         </div>
         <div className="notes-toolbar" aria-label="文字样式" onPointerDown={(event) => event.stopPropagation()}>
-          {formats.map(([name, label, glyph]) => <button className="notes-action notes-format" key={name} type="button" title={label} aria-label={label}
+          {formats.map(([name, label, glyph]) => <button className="notes-action notes-format" key={name} type="button" {...desktopTooltip(label)} aria-label={label}
             data-format={name} aria-pressed={Boolean(format[name])} disabled={!ready} onMouseDown={keepSelection} onClick={() => command(name)}>{glyph}</button>)}
           <div className="notes-format-choices">
-            <select className="notes-size-choice" aria-label="字号" title="字号" value={format.size ?? 14} disabled={!ready}
+            <select className="notes-size-choice" aria-label="字号" {...desktopTooltip('字号')} value={format.size ?? 14} disabled={!ready}
               onChange={(event) => command('fontSize', String(sizes.indexOf(Number(event.target.value)) + 1))}>
               {sizes.map((size) => <option key={size} value={size}>{size}</option>)}
             </select>
             <label className="notes-icon-choice">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><path d="m6 16 6-12 6 12M8 12h8M4 20h16" /></svg>
-              <select aria-label="字色" title="字色" value={format.color ?? noteColors[0]} disabled={!ready} onChange={(event) => command('foreColor', event.target.value)}>
+              <select aria-label="字色" {...desktopTooltip('字色')} value={format.color ?? noteColors[0]} disabled={!ready} onChange={(event) => command('foreColor', event.target.value)}>
                 {noteColors.map((color, index) => <option key={color} value={color} style={{ color }}>{['默认色', '红色', '黄色', '绿色', '蓝色', '紫色'][index]}</option>)}
               </select>
             </label>
             <label className="notes-icon-choice">
               <Icon name="noteOrdered" />
-              <select aria-label="编号" title="编号" value={listStyle} disabled={!ready} onChange={(event) => {
+              <select aria-label="编号" {...desktopTooltip('编号')} value={listStyle} disabled={!ready} onChange={(event) => {
                 if (event.target.value === 'off') command('insertOrderedList');
                 else setListStyle(event.target.value);
               }}>
@@ -423,7 +424,7 @@ export function NotesCard({ id, Icon, preview = false, sample = false, floating 
                 {listStyles.map((style, index) => <option key={style} value={style}>{listPrefixes[index]}</option>)}
               </select>
             </label>
-            <select aria-label="标题级别" title="标题级别" value={format.block ?? 'p'} disabled={!ready} onChange={(event) => command('formatBlock', event.target.value)}>
+            <select aria-label="标题级别" {...desktopTooltip('标题级别')} value={format.block ?? 'p'} disabled={!ready} onChange={(event) => command('formatBlock', event.target.value)}>
               {blocks.map((tag) => <option key={tag} value={tag}>{blockLabel(tag)}</option>)}
             </select>
           </div>

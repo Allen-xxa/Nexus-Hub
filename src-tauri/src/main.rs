@@ -6,7 +6,9 @@ mod control_panel;
 mod desktop;
 mod desktop_click;
 mod desktop_menu;
+mod desktop_mount;
 mod desktop_positions;
+mod desktop_trace;
 mod drag_preview;
 mod file_actions;
 mod file_drag;
@@ -19,6 +21,7 @@ mod portable;
 mod recovery;
 mod settings;
 mod startup_log;
+mod login_task;
 mod wallpaper;
 
 use std::{env, io, sync::Mutex};
@@ -63,8 +66,13 @@ async fn start_takeover(
 }
 
 #[tauri::command]
-fn startup_stage(window: WebviewWindow, stage: StartupStage) {
-    if window.label() == "main" {
+fn startup_stage(window: WebviewWindow, stage: StartupStage, detail: Option<String>) {
+    if window.label() != "main" { return; }
+    if matches!(stage, StartupStage::DesktopScanFailed) {
+        let host = desktop::host();
+        let parent = window.hwnd().ok().map(|hwnd| unsafe { GetParent(hwnd.0) });
+        startup_log::record("desktop.scan.error", format_args!("host={host:?} parent={parent:?} error={}", detail.as_deref().unwrap_or("unknown")));
+    } else {
         startup_log::record("webview", format_args!("{stage:?}"));
     }
 }
@@ -82,6 +90,36 @@ enum StartupStage {
     DesktopScanFailed,
     DesktopMenuListenerFailed,
     StorageFailed,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TracePageEvent { Loaded, Heartbeat, Visibility, Focus, Blur, Error, Rejection }
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TraceSurfaceState { Preparing, WaitingForTakeover, ResettingTakeover, HiddenByUser, Visible }
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", rename_all_fields = "camelCase")]
+enum FrontendTrace {
+    Page { event: TracePageEvent, hidden: bool, focused: bool, width: u32, height: u32, scale: f64 },
+    Surface { state: TraceSurfaceState, screens: usize, editing: bool, wallpaper_loaded: bool },
+    LongTask { duration_ms: u32 },
+}
+
+#[tauri::command]
+fn desktop_trace(window: WebviewWindow, event: Option<FrontendTrace>) -> bool {
+    if window.label() != "main" || !desktop_trace::enabled() { return false; }
+    match event {
+        Some(FrontendTrace::Page { event, hidden, focused, width, height, scale }) =>
+            desktop_trace::record("front.page", format_args!("{event:?} hidden={hidden} focused={focused} viewport={width}x{height} scale={scale}")),
+        Some(FrontendTrace::Surface { state, screens, editing, wallpaper_loaded }) =>
+            desktop_trace::record("front.surface", format_args!("{state:?} screens={screens} editing={editing} wallpaper_loaded={wallpaper_loaded}")),
+        Some(FrontendTrace::LongTask { duration_ms }) => desktop_trace::record("front.long-task", format_args!("duration_ms={duration_ms}")),
+        None => {}
+    }
+    true
 }
 
 impl Takeover {
@@ -133,24 +171,36 @@ impl Takeover {
     }
 }
 
-#[tauri::command]
 fn exit_workbench(app: AppHandle, takeover: State<'_, Takeover>) -> Result<(), String> {
     takeover.restore()?;
     app.exit(0);
     Ok(())
 }
 
-const EXIT_CONFIRM_WINDOW: &str = "exit-confirm";
-const EXIT_CONFIRM_EVENT: &str = "control-exit-answer";
+const CONTROL_CONFIRM_PREFIX: &str = "control-confirm-";
+const CONTROL_CONFIRM_EVENT: &str = "control-confirm-answer";
+
+fn control_confirm_kind(action: control_panel::Action) -> Option<&'static str> {
+    use control_panel::Action::*;
+    match action {
+        ExitApp => Some("exit_app"),
+        RestartApp => Some("restart_app"),
+        Shutdown => Some("shutdown"),
+        Restart => Some("restart"),
+        _ => None,
+    }
+}
 
 #[tauri::command]
-async fn confirm_control_exit(window: WebviewWindow, app: AppHandle) -> Result<bool, String> {
+async fn confirm_control_action(window: WebviewWindow, app: AppHandle, action: control_panel::Action) -> Result<bool, String> {
     if window.label() != "main" || !is_desktop_child(&window) {
         return Err("工作台未挂载到 Windows 桌面。".into());
     }
-    let dialog = WebviewWindowBuilder::new(&app, EXIT_CONFIRM_WINDOW, WebviewUrl::default())
+    let action = control_confirm_kind(action).ok_or("不支持的确认操作。")?;
+    let label = format!("{CONTROL_CONFIRM_PREFIX}{action}");
+    let dialog = WebviewWindowBuilder::new(&app, &label, WebviewUrl::default())
         .data_directory(app.state::<portable::Store>().webview_dir.clone())
-        .title("退出应用 · 万象工作台")
+        .title("确认操作 · 万象工作台")
         .inner_size(392.0, 166.0)
         .center()
         .resizable(false)
@@ -165,7 +215,7 @@ async fn confirm_control_exit(window: WebviewWindow, app: AppHandle) -> Result<b
         .map_err(|error| error.to_string())?;
     let (sender, mut receiver) = tauri::async_runtime::channel(1);
     let answer = sender.clone();
-    let listener = dialog.listen(EXIT_CONFIRM_EVENT, move |event| {
+    let listener = dialog.listen(CONTROL_CONFIRM_EVENT, move |event| {
         let _ = answer.try_send(event.payload() == "true");
     });
     dialog.on_window_event(move |event| {
@@ -181,20 +231,35 @@ async fn confirm_control_exit(window: WebviewWindow, app: AppHandle) -> Result<b
         Err(error) => Err(error.to_string()),
     };
     dialog.unlisten(listener);
-    if let Some(dialog) = app.get_webview_window(EXIT_CONFIRM_WINDOW) {
+    if let Some(dialog) = app.get_webview_window(&label) {
         dialog.destroy().map_err(|error| error.to_string())?;
     }
     result
 }
 
 #[tauri::command]
-fn answer_control_exit(window: WebviewWindow, confirmed: bool) -> Result<(), String> {
-    if window.label() != EXIT_CONFIRM_WINDOW {
-        return Err("只能从退出确认窗口应答。".into());
+fn answer_control_confirmation(window: WebviewWindow, confirmed: bool) -> Result<(), String> {
+    if !window.label().starts_with(CONTROL_CONFIRM_PREFIX) {
+        return Err("只能从控制操作确认窗口应答。".into());
     }
     window
-        .emit_to(EventTarget::webview_window(EXIT_CONFIRM_WINDOW), EXIT_CONFIRM_EVENT, confirmed)
+        .emit_to(EventTarget::webview_window(window.label()), CONTROL_CONFIRM_EVENT, confirmed)
         .map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn control_confirmation_is_only_for_exit_restart_and_shutdown() {
+    use control_panel::Action::*;
+    for (action, kind) in [
+        (ExitApp, "exit_app"), (RestartApp, "restart_app"),
+        (Shutdown, "shutdown"), (Restart, "restart"),
+    ] {
+        assert_eq!(control_confirm_kind(action), Some(kind));
+    }
+    for action in [DisplayOff, Lock, ResetTakeover] {
+        assert_eq!(control_confirm_kind(action), None);
+    }
 }
 
 #[tauri::command]
@@ -225,17 +290,54 @@ async fn control_action(
     }
 }
 
+fn audio_diagnostic_changed(
+    previous: &mut Option<control_panel::AudioFailure>,
+    current: Option<&control_panel::AudioFailure>,
+) -> bool {
+    if previous.as_ref() == current { return false; }
+    *previous = current.cloned();
+    true
+}
+
+#[cfg(test)]
+#[test]
+fn audio_diagnostics_only_report_changes_and_recovery() {
+    let mut previous = None;
+    let endpoint = ("get_default_output", "test error".to_string());
+    let volume = ("read_volume", "test error".to_string());
+    assert!(!audio_diagnostic_changed(&mut previous, None));
+    assert!(audio_diagnostic_changed(&mut previous, Some(&endpoint)));
+    assert!(!audio_diagnostic_changed(&mut previous, Some(&endpoint)));
+    assert!(audio_diagnostic_changed(&mut previous, Some(&volume)));
+    assert!(audio_diagnostic_changed(&mut previous, None));
+    assert!(!audio_diagnostic_changed(&mut previous, None));
+}
+
 #[tauri::command]
 async fn control_audio(
     window: WebviewWindow,
     change: Option<control_panel::AudioChange>,
 ) -> Result<control_panel::AudioState, String> {
-    if !is_desktop_child(&window) {
-        return Err("工作台未挂载到 Windows 桌面。".into());
+    static LAST_FAILURE: Mutex<Option<control_panel::AudioFailure>> = Mutex::new(None);
+    let operation = if change.is_some() { "change" } else { "poll" };
+    let result = async {
+        if !is_desktop_child(&window) {
+            return Err(("desktop_mount", "工作台未挂载到 Windows 桌面。".into()));
+        }
+        tauri::async_runtime::spawn_blocking(move || control_panel::audio(change))
+            .await
+            .map_err(|error| ("blocking_worker", error.to_string()))?
+    }.await;
+    if tauri::is_dev() && let Ok(mut previous) = LAST_FAILURE.lock() {
+        let failure = result.as_ref().err();
+        if audio_diagnostic_changed(&mut previous, failure) {
+            match failure {
+                Some((stage, error)) => startup_log::record("control.audio.error", format_args!("operation={operation} stage={stage} error={error}")),
+                None => startup_log::record("control.audio.recovered", format_args!("operation={operation}")),
+            }
+        }
     }
-    tauri::async_runtime::spawn_blocking(move || control_panel::audio(change))
-        .await
-        .map_err(|error| error.to_string())?
+    result.map_err(|(_, message)| message)
 }
 
 #[tauri::command]
@@ -338,36 +440,36 @@ async fn read_file_icon(path: String, size: i32) -> Result<tauri::ipc::Response,
 }
 
 #[tauri::command]
-fn file_path_tooltip(window: WebviewWindow, text: Option<String>) -> Result<(), String> {
-    if window.label() != "main" { return Ok(()); }
+fn desktop_tooltip(window: WebviewWindow, text: Option<String>, anchor: Option<[i32; 4]>) -> Result<(), String> {
+    if window.label() != "main" && !window.label().starts_with("note-card-") { return Ok(()); }
     window.clone().run_on_main_thread(move || {
-        if let Some(text) = text {
-            if let Ok(hwnd) = window.hwnd() {
-                if let Err(error) = file_tooltip::show(hwnd.0, &text) {
-                    startup_log::record("file.tooltip.error", error);
+        if let Ok(hwnd) = window.hwnd() {
+            if let Some(text) = text {
+                if let Err(error) = file_tooltip::show(hwnd.0, &text, anchor) {
+                    startup_log::record("desktop.tooltip.error", error);
                 }
+            } else {
+                file_tooltip::hide(hwnd.0);
             }
-        } else {
-            file_tooltip::hide();
         }
     }).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
-fn desktop_screens(window: WebviewWindow) -> Result<Vec<canvas::Screen>, String> {
+fn desktop_screens(window: WebviewWindow) -> Result<Option<Vec<canvas::Screen>>, String> {
     if window.label() != "main" {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
     let Some(view) = desktop::view().filter(|view| unsafe { GetParent(hwnd) } == view.host) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
     let screens = canvas::expand(hwnd, view.host, false).map_err(|e| e.to_string())?;
-    // WinRust can raise its wallpaper input again when the wallpaper changes.
+    // Keep polling as a fallback if the native reorder notification is unavailable.
     if let Err(error) = desktop::keep_above_wallpaper_input(hwnd, view) {
         startup_log::record("desktop.input.order.error", error);
     }
-    Ok(screens)
+    Ok(Some(screens))
 }
 
 #[tauri::command]
@@ -375,10 +477,11 @@ fn set_panel_regions(window: WebviewWindow, panels: Vec<[i32; 4]>) -> Result<(),
     if panels.len() > 4096 {
         return Err("容器区域数量无效。".into());
     }
-    let hwnd = window.hwnd().map_err(|e| e.to_string())?;
-    let winrust = window.label() == "main" && !panels.is_empty()
-        && desktop::view().is_some_and(|view| view.winrust && unsafe { GetParent(hwnd.0) } == view.host);
-    canvas::clip(hwnd.0, &panels, winrust).map_err(|e| {
+    let hwnd = window.hwnd().map_err(|e| e.to_string())?.0;
+    let view = desktop::view().filter(|view| unsafe { GetParent(hwnd) } == view.host);
+    let panels = if view.is_some() { panels.as_slice() } else { &[] };
+    let winrust = window.label() == "main" && !panels.is_empty() && view.is_some_and(|view| view.winrust);
+    canvas::clip(hwnd, panels, winrust).map_err(|e| {
         startup_log::record("window.region.error", &e);
         format!("无法更新桌面容器区域：{e}")
     })
@@ -465,7 +568,7 @@ fn portable_data() -> std::io::Result<std::path::PathBuf> {
 
 fn main() {
     let mut args = env::args().skip(1);
-    let login_startup = match args.next().as_deref() {
+    let login_source = match args.next().as_deref() {
         Some("--restore-desktop-icons") => {
             if let Ok(data) = portable_data() { startup_log::start(&data, true); }
             startup_log::record("recovery", "started");
@@ -510,11 +613,16 @@ fn main() {
             }
             return;
         }
-        Some("--login-startup") if !tauri::is_dev() => true,
-        _ => false,
+        Some(login_task::LOGIN_FLAG) if !tauri::is_dev() => Some(if args.next().as_deref() == Some(login_task::SCHEDULER_FLAG) {
+            "task-scheduler"
+        } else {
+            "registry-run"
+        }),
+        _ => None,
     };
     if let Ok(data) = portable_data() { startup_log::start(&data, false); }
-    startup_log::record("startup", format_args!("version={} mode={} arch={}", env!("CARGO_PKG_VERSION"), if tauri::is_dev() { "dev" } else { "portable" }, env::consts::ARCH));
+    let source = login_source.unwrap_or("direct");
+    startup_log::record("startup", format_args!("version={} mode={} arch={} source={source}", env!("CARGO_PKG_VERSION"), if tauri::is_dev() { "dev" } else { "portable" }, env::consts::ARCH));
     let original_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         startup_log::record("panic", info);
@@ -527,7 +635,13 @@ fn main() {
         startup_log::record("startup.error", "cannot attach to dev console");
         std::process::exit(1);
     }
-    if login_startup { settings::wait_for_desktop(); }
+    if let Some(source) = login_source {
+        settings::wait_for_desktop();
+        if source == "registry-run" {
+            // Migrate only when the legacy entry actually ran, not on a manual launch.
+            settings::migrate_legacy_startup();
+        }
+    }
     if let Err(error) = portable_data().map_err(Into::into).and_then(run_workbench) {
         startup_log::record("startup.error", &error);
         startup_error(&format!("{error}\n\n请确认应用目录可写，并已安装 Microsoft Edge WebView2 Runtime。"));
@@ -567,34 +681,11 @@ fn run_workbench(data: std::path::PathBuf) -> Result<(), Box<dyn std::error::Err
                 .join("dev.nexus.hub.\x70\x6f\x63/EBWebView/Default/Local Storage/leveldb");
             let store = portable::Store::open(&data, &legacy, tauri::is_dev())
                 .map_err(|error| format!("无法打开应用数据（{}）：{error}", data.display()))?;
+            desktop_trace::start(&data);
             settings::apply_priority(&store);
-            let webview_dir = store.webview_dir.clone();
             app.manage(store);
             startup_log::record("storage", "SQLite ready");
-            let builder = WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
-                .data_directory(webview_dir);
-            if let Some(view) = desktop::view() {
-                startup_log::record("desktop.host", if view.winrust { "WinRust" } else { "Windows Explorer" });
-                let window = builder
-                    .visible(!view.winrust)
-                    .parent_raw(windows::Win32::Foundation::HWND(view.host))
-                    .build()?;
-                let hwnd = window.hwnd()?.0;
-                canvas::expand(hwnd, view.host, true)?;
-                if view.winrust {
-                    // Let WebView2 prepare its first frame while Windows clips all painting and input.
-                    canvas::clip(hwnd, &[], false)?;
-                }
-                desktop::raise_in_desktop(hwnd)?;
-                desktop_menu::listen(window.clone())?;
-                if let Err(error) = desktop_click::start(window, view.host, view.winrust) {
-                    startup_log::record("desktop.click.error", &error);
-                }
-                startup_log::record("window", "desktop window mounted");
-            } else {
-                startup_log::record("desktop.host", "no supported desktop icon layer detected");
-                builder.always_on_bottom(true).build()?;
-            }
+            desktop_mount::watch(app.handle().clone());
             let handle = app.handle().clone();
             if let Err(error) =
                 desktop::watch_items(move || handle.emit("desktop-items-changed", ()).is_ok())
@@ -604,13 +695,33 @@ fn run_workbench(data: std::path::PathBuf) -> Result<(), Box<dyn std::error::Err
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
-                window.app_handle().exit(0);
+            if matches!(event, WindowEvent::Moved(_) | WindowEvent::Resized(_) | WindowEvent::Focused(false) | WindowEvent::Destroyed)
+                && let Ok(hwnd) = window.hwnd()
+            {
+                file_tooltip::hide(hwnd.0);
+            }
+            if window.label() != "main" { return; }
+            match event {
+                WindowEvent::Resized(size) => desktop_trace::record("native.resize", format_args!("{}x{}", size.width, size.height)),
+                WindowEvent::Moved(point) => desktop_trace::record("native.move", format_args!("{},{}", point.x, point.y)),
+                WindowEvent::ScaleFactorChanged { scale_factor, .. } => desktop_trace::record("native.scale", scale_factor),
+                WindowEvent::Focused(focused) => desktop_trace::record("native.focus", focused),
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.emit_to("main", "desktop-exit-workbench", ());
+                }
+                WindowEvent::Destroyed => {
+                    startup_log::record("window", "workbench window destroyed");
+                    desktop_trace::record("native.window", "destroyed");
+                    desktop_mount::forget();
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
             start_takeover,
             startup_stage,
+            desktop_trace,
             portable::storage_load,
             portable::storage_read,
             portable::storage_put,
@@ -621,13 +732,13 @@ fn run_workbench(data: std::path::PathBuf) -> Result<(), Box<dyn std::error::Err
             settings::set_startup,
             note_window::pinned_note_cards,
             note_window::set_note_card_pin,
-            exit_workbench,
-            confirm_control_exit,
-            answer_control_exit,
+            confirm_control_action,
+            answer_control_confirmation,
             control_action,
             control_audio,
             desktop_items,
             desktop_screens,
+            desktop_mount::rebuild_desktop_window,
             desktop_background,
             winrust_background_update,
             open_desktop_item,
@@ -639,15 +750,20 @@ fn run_workbench(data: std::path::PathBuf) -> Result<(), Box<dyn std::error::Err
             recycle_file_items,
             file_clipboard,
             read_file_icon,
-            file_path_tooltip,
+            desktop_tooltip,
             drag_file,
             set_panel_regions,
             show_file_menu
         ])
         .build(tauri::generate_context!())?
         .run(|app, event| {
+            if let RunEvent::ExitRequested { code: None, api, .. } = &event {
+                // Windows destroys the child when its external desktop host exits.
+                api.prevent_exit();
+            }
             if matches!(event, RunEvent::Exit) {
                 desktop_click::stop();
+                desktop::stop_wallpaper_order_watch();
                 if let Err(error) = app.state::<Takeover>().restore() {
                     startup_log::record("shutdown.error", &error);
                 } else {

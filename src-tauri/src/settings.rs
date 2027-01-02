@@ -4,24 +4,26 @@ use windows_sys::Win32::{
     Foundation::{ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, ERROR_SUCCESS},
     System::{
         Registry::{
-            HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
-            RegSetKeyValueW,
+            HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW,
         },
         Threading::{GetCurrentProcess, HIGH_PRIORITY_CLASS, SetPriorityClass},
     },
 };
 use windows_sys::w;
 
-use crate::portable::{HIGH_PRIORITY, Store};
+use crate::{login_task, portable::{HIGH_PRIORITY, Store}};
 
 const LABEL: &str = "settings";
-const LOGIN_FLAG: &str = "--login-startup";
 
 pub fn wait_for_desktop() {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-    while std::time::Instant::now() < deadline && crate::desktop::view().is_none() {
+    let started = std::time::Instant::now();
+    let timeout = std::time::Duration::from_secs(15);
+    let result = loop {
+        if started.elapsed() >= timeout { break "timeout"; }
+        if crate::desktop::view().is_some() { break "ready"; }
         std::thread::sleep(std::time::Duration::from_millis(250));
-    }
+    };
+    crate::startup_log::record("startup.desktop_wait", format_args!("result={result} elapsed_ms={}", started.elapsed().as_millis()));
 }
 
 pub fn apply_priority(store: &Store) {
@@ -87,7 +89,7 @@ fn login_command(exe: &Path) -> Vec<u16> {
     let mut command = OsString::from("\"");
     command.push(exe);
     command.push("\" ");
-    command.push(LOGIN_FLAG);
+    command.push(login_task::LOGIN_FLAG);
     command.encode_wide().chain([0]).collect()
 }
 
@@ -111,54 +113,65 @@ fn startup_matches(command: &[u16]) -> io::Result<bool> {
     }
 }
 
+fn remove_run_entry() -> io::Result<()> {
+    match unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, run_key!(), run_name!()) } {
+        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND | ERROR_PATH_NOT_FOUND => Ok(()),
+        status => Err(io::Error::from_raw_os_error(status as i32)),
+    }
+}
+
+fn configure_startup(exe: &Path, enabled: bool) -> Result<(), Box<dyn std::error::Error>> {
+    if enabled {
+        // Preserve the existing launch route if task registration fails.
+        login_task::set_enabled(exe, true)?;
+        remove_run_entry()?;
+    } else {
+        if startup_matches(&login_command(exe))? { remove_run_entry()?; }
+        login_task::set_enabled(exe, false)?;
+    }
+    Ok(())
+}
+
+pub fn migrate_legacy_startup() {
+    let migrate = || -> Result<bool, Box<dyn std::error::Error>> {
+        let exe = env::current_exe()?;
+        if !startup_matches(&login_command(&exe))? { return Ok(false); }
+        configure_startup(&exe, true)?;
+        Ok(true)
+    };
+    match migrate() {
+        Ok(true) => crate::startup_log::record("startup.migration", "registry-run -> task-scheduler"),
+        Ok(false) => (),
+        Err(error) => crate::startup_log::record("startup.migration.error", error),
+    }
+}
+
 #[tauri::command]
-pub fn startup_status(window: WebviewWindow) -> Result<Option<bool>, String> {
+pub async fn startup_status(window: WebviewWindow) -> Result<Option<bool>, String> {
     if window.label() != LABEL {
         return Err("只能从设置修改启动项。".into());
     }
     if tauri::is_dev() {
         return Ok(None);
     }
-    let status = || startup_matches(&login_command(&env::current_exe()?));
-    status()
-        .map(Some)
-        .map_err(|error| format!("无法读取开机启动设置：{error}"))
+    tauri::async_runtime::spawn_blocking(|| {
+        let status = || -> Result<bool, Box<dyn std::error::Error>> {
+            let exe = env::current_exe()?;
+            Ok(startup_matches(&login_command(&exe))? || login_task::enabled(&exe)?)
+        };
+        status().map(Some).map_err(|error| format!("无法读取开机启动设置：{error}"))
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-pub fn set_startup(window: WebviewWindow, enabled: bool) -> Result<(), String> {
+pub async fn set_startup(window: WebviewWindow, enabled: bool) -> Result<(), String> {
     if window.label() != LABEL || tauri::is_dev() {
         return Err("开机启动只在便携版中可用。".into());
     }
-    let command = login_command(&env::current_exe().map_err(|error| error.to_string())?);
-    // Windows limits entries in Run to 260 characters, including arguments.
-    if enabled && command.len() > 260 {
-        return Err("应用路径太长，无法设置开机启动。请将应用移到更短的路径。".into());
-    }
-    let status = if enabled {
-        unsafe {
-            RegSetKeyValueW(
-                HKEY_CURRENT_USER,
-                run_key!(),
-                run_name!(),
-                REG_SZ,
-                command.as_ptr().cast(),
-                (command.len() * 2) as u32,
-            )
-        }
-    } else if startup_matches(&command).map_err(|error| error.to_string())? {
-        unsafe { RegDeleteKeyValueW(HKEY_CURRENT_USER, run_key!(), run_name!()) }
-    } else {
-        return Ok(());
-    };
-    match status {
-        ERROR_SUCCESS | ERROR_FILE_NOT_FOUND if !enabled => Ok(()),
-        ERROR_SUCCESS => Ok(()),
-        _ => Err(format!(
-            "无法更改开机启动：{}",
-            io::Error::from_raw_os_error(status as i32)
-        )),
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let exe = env::current_exe().map_err(|error| error.to_string())?;
+        configure_startup(&exe, enabled).map_err(|error| format!("无法更改开机启动：{error}"))
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[cfg(test)]

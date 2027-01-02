@@ -1,50 +1,66 @@
-import { useEffect } from 'react';
-import { invoke, isTauri } from '@tauri-apps/api/core';
+import { invoke } from '@tauri-apps/api/core';
 
-export function filePathHint(name, path) {
-  const text = `${name}\n位置：${path}`;
-  return isTauri() ? { 'data-file-path-tip': text, 'aria-description': `位置：${path}` } : { title: text };
+const hintSelector = '[data-desktop-tooltip]';
+
+export function desktopTooltip(text, description = text) {
+  return text ? { 'data-desktop-tooltip': text, 'aria-description': description || undefined } : {};
 }
 
-export function useFilePathTooltip(workbench, enabled) {
-  useEffect(() => {
-    if (!enabled || !isTauri()) return;
-    const surface = workbench.current;
-    let pending, row, shown;
-    const send = (text) => invoke('file_path_tooltip', { text }).catch(() => {});
-    const cancel = () => {
-      clearTimeout(pending);
-      row = null;
-      if (shown) { shown = false; send(null); }
-    };
-    const enter = (event) => {
-      if (event.pointerType !== 'mouse' || event.buttons) return;
-      const next = event.target.closest('[data-file-path-tip]');
-      if (!next || row === next) return;
-      cancel();
-      row = next;
-      pending = setTimeout(() => {
-        if (!next.isConnected || !next.matches(':hover')) return;
-        shown = true;
-        send(next.dataset.filePathTip);
-      }, 650);
-    };
-    const leave = (event) => {
-      if (row?.contains(event.target) && !row.contains(event.relatedTarget)) cancel();
-    };
-    const cancelOn = ['pointerdown', 'pointercancel', 'contextmenu', 'keydown', 'scroll'];
-    surface.addEventListener('pointerover', enter);
-    surface.addEventListener('pointerout', leave);
-    for (const type of cancelOn) surface.addEventListener(type, cancel, true);
-    window.addEventListener('blur', cancel);
-    window.addEventListener('resize', cancel);
-    return () => {
-      cancel();
-      surface.removeEventListener('pointerover', enter);
-      surface.removeEventListener('pointerout', leave);
-      for (const type of cancelOn) surface.removeEventListener(type, cancel, true);
-      window.removeEventListener('blur', cancel);
-      window.removeEventListener('resize', cancel);
-    };
-  }, [workbench, enabled]);
+export function filePathHint(name, path) {
+  const description = `位置：${path}`;
+  return desktopTooltip(`${name}\n${description}`, description);
+}
+
+// One delegated handler per WebView also covers portaled menus and floating notes.
+export function startDesktopTooltips() {
+  let target, pending, shown, mode, observer;
+  const send = (text, anchor = null) => invoke('desktop_tooltip', { text, anchor }).catch(() => {});
+  const cancel = () => {
+    clearTimeout(pending);
+    observer?.disconnect();
+    target = null;
+    if (shown) { shown = false; send(null); }
+  };
+  const hint = (node) => node?.closest?.(hintSelector);
+  const begin = (next, input) => {
+    if (target === next && mode === input) return;
+    cancel();
+    if (!next) return;
+    target = next;
+    mode = input;
+    pending = setTimeout(() => {
+      const valid = () => next.isConnected && !next.closest('[hidden], [inert]')
+        && (input === 'mouse' ? next.matches(':hover') : next.contains(document.activeElement));
+      const text = next.dataset.desktopTooltip;
+      if (!text || !valid()) { cancel(); return; }
+      let anchor = null;
+      if (input === 'keyboard') {
+        const { left, top, right, bottom } = next.getBoundingClientRect();
+        const scale = window.devicePixelRatio;
+        anchor = [left, top, right, bottom].map((value) => Math.round(value * scale));
+      }
+      shown = true;
+      send(text, anchor);
+      observer ??= new MutationObserver(() => {
+        if (!valid() || next.dataset.desktopTooltip !== text) cancel();
+      });
+      observer.observe(document.body, { subtree: true, childList: true, attributes: true,
+        attributeFilter: ['data-desktop-tooltip', 'hidden', 'inert'] });
+    }, 650);
+  };
+  document.addEventListener('pointerover', (event) => {
+    if (event.pointerType === 'mouse' && !event.buttons) begin(hint(event.target), 'mouse');
+  });
+  document.addEventListener('pointerout', (event) => {
+    if (event.pointerType === 'mouse' && mode === 'mouse' && target !== hint(event.relatedTarget)) cancel();
+  });
+  document.addEventListener('focusin', (event) => {
+    if (event.target.matches(':focus-visible')) begin(hint(event.target), 'keyboard');
+  });
+  document.addEventListener('focusout', () => { if (mode === 'keyboard') cancel(); });
+  document.addEventListener('keydown', (event) => { if (event.key !== 'Tab') cancel(); }, true);
+  for (const type of ['pointerdown', 'pointercancel', 'contextmenu', 'scroll', 'toggle', 'visibilitychange']) {
+    document.addEventListener(type, cancel, true);
+  }
+  for (const type of ['blur', 'resize', 'nexus-desktop-blank', 'pagehide']) window.addEventListener(type, cancel);
 }

@@ -8,18 +8,16 @@ use std::{
     thread,
     time::Duration,
 };
-use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetSystemTime};
+use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::{GetLocalTime, GetSystemTime}};
 
 pub const SESSION_ENV: &str = "NEXUS_HUB_LOG_SESSION";
 const LIMIT: u64 = 100 * 1024 * 1024;
 static SESSION: OnceLock<PathBuf> = OnceLock::new();
 
-fn timestamp() -> (String, String) {
+pub(crate) fn timestamp() -> String {
     let mut time = SYSTEMTIME::default();
-    unsafe { GetSystemTime(&mut time) };
-    let date = format!("{:04}-{:02}-{:02}", time.wYear, time.wMonth, time.wDay);
-    let clock = format!("{:02}-{:02}-{:02}.{:03}", time.wHour, time.wMinute, time.wSecond, time.wMilliseconds);
-    (date, clock)
+    unsafe { GetLocalTime(&mut time) };
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond)
 }
 
 fn log_name(name: &str) -> bool {
@@ -38,8 +36,11 @@ pub fn start(data: &Path, recovery: bool) {
         if let Ok(name) = std::env::var(SESSION_ENV) { start_recovery(data, &name); }
         return;
     }
-    let (date, clock) = timestamp();
-    let name = format!("{date}T{clock}Z-{}.log", std::process::id());
+    // Keep UTC milliseconds in session filenames for rotation and recovery-process lookup.
+    let mut time = SYSTEMTIME::default();
+    unsafe { GetSystemTime(&mut time) };
+    let name = format!("{:04}-{:02}-{:02}T{:02}-{:02}-{:02}.{:03}Z-{}.log",
+        time.wYear, time.wMonth, time.wDay, time.wHour, time.wMinute, time.wSecond, time.wMilliseconds, std::process::id());
     let _ = SESSION.set(dir.join(name));
 }
 
@@ -53,9 +54,8 @@ pub fn session_name() -> Option<&'static std::ffi::OsStr> {
 
 pub fn record(event: &str, detail: impl std::fmt::Display) {
     let Some(path) = SESSION.get() else { return };
-    let (date, clock) = timestamp();
     let detail: String = detail.to_string().chars().take(1024).map(|c| if c.is_control() { ' ' } else { c }).collect();
-    let line = format!("{date}T{}Z [{}] {event}: {detail}\n", clock.replacen('-', ":", 2), std::process::id());
+    let line = format!("{} [{}] {event}: {detail}\n", timestamp(), std::process::id());
     if let Err(error) = append(path, line.as_bytes(), LIMIT) {
         eprintln!("无法写入启动日志：{error}");
     }
@@ -106,6 +106,20 @@ fn append(path: &Path, line: &[u8], limit: u64) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn log_timestamp_uses_local_date_and_seconds_without_a_suffix() {
+        let stamp = timestamp();
+        assert_eq!(stamp.len(), 19);
+        for (index, byte) in stamp.bytes().enumerate() {
+            match index {
+                4 | 7 => assert_eq!(byte, b'-'),
+                10 => assert_eq!(byte, b' '),
+                13 | 16 => assert_eq!(byte, b':'),
+                _ => assert!(byte.is_ascii_digit()),
+            }
+        }
+    }
 
     #[test]
     fn prunes_oldest_managed_logs_before_append_and_preserves_current() {

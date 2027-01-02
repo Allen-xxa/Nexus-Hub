@@ -1,13 +1,17 @@
 @echo off
 setlocal
-pushd "%~dp0" || exit /b 1
+set "result=1"
+pushd "%~dp0" || goto finish
 
-powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0stop-nexus-dev.ps1"
+call "%~dp0scripts\project-build-env.cmd" --no-pause
+if not errorlevel 1 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0stop-nexus-dev.ps1" -NoPause
 if not errorlevel 1 call npm.cmd run build
-if not errorlevel 1 cargo build --manifest-path src-tauri\Cargo.toml --locked
-if not errorlevel 1 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0run-nexus-dev.ps1"
+if not errorlevel 1 call cargo build --manifest-path src-tauri\Cargo.toml --locked
+if not errorlevel 1 powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%~dp0run-nexus-dev.ps1" -NoPause
 set "result=%errorlevel%"
-
 popd
-if not "%result%"=="0" pause
+
+:finish
+if not "%result%"=="0" echo Nexus Hub stopped with exit code %result%.
+if /i not "%~1"=="--no-pause" pause
 exit /b %result%

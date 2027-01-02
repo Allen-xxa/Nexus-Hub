@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { loadLayout, rewriteFilePaths, splitPanel, storeLayout } from './layout.js';
-import { dropTiles, projectPanels, projectTiles, retainDesktopPositions, savedPanelPosition, screenAt, screenForRect, wallpaperRects, workAreas } from './work-areas.js';
+import { dropTiles, projectPanels, projectTiles, retainDesktopPositions, savedPanelPosition, screenAt, screenForRect, screenPreview, wallpaperRects, workAreas } from './work-areas.js';
 
 const main = { id: 'main', x: 400, y: 0, width: 800, height: 600 };
 const side = { id: 'side', x: 0, y: 120, width: 400, height: 400 };
@@ -25,6 +25,23 @@ test('壁纸按每块完整显示器独立铺设，不受任务栏和屏幕错�
     { id: 'side', x: 0, y: 120, width: 400, height: 440 },
   ]);
   assert.deepEqual(wallpaperRects(screens.slice(0, 1), 1.25).map(({ id }) => id), ['main']);
+});
+
+test('单屏预览包含该屏实际任务栏，组件仍只能放在工作区内', () => {
+  const data = [
+    { id: 'main', rect: [0, 0, 1920, 1040], monitor: [0, 0, 1920, 1080] },
+    { id: 'side', rect: [-1240, -100, 0, 924], monitor: [-1280, -100, 0, 924] },
+  ];
+  const screens = workAreas(data, { scale: 1.25 });
+  assert.deepEqual(screenPreview(screens[0], data[0].monitor, 1.25), {
+    frame: { x: 0, y: 0, width: 1536, height: 864 }, reserved: [0, 0, 32, 0],
+  });
+  assert.deepEqual(screenPreview(screens[1], data[1].monitor, 1.25), {
+    frame: { x: -1024, y: -80, width: 1024, height: 819 }, reserved: [0, 0, 0, 32],
+  });
+  assert.equal(screenAt([screens[0]], 30, 850), undefined);
+  assert.equal(screenAt([screens[0]], -30, 50), undefined);
+  assert.deepEqual(screenPreview(screens[1], undefined, 1.25), { frame: screens[1], reserved: [0, 0, 0, 0] });
 });
 
 test('副屏断开时临时落在剩余屏，不移动已有盒子，重接按原屏坐标恢复', () => {

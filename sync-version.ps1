@@ -9,9 +9,15 @@ pwsh -NoProfile -File .\sync-version.ps1 0.1.1
 pwsh -NoProfile -File .\sync-version.ps1 -Version v0.2.0 -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess = $true)]
-param([string]$Version)
+param([string]$Version, [switch]$NoPause)
 
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'scripts\wait-nexus-exit.ps1')
+trap {
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+    Wait-NexusExit -Skip:$NoPause
+    exit 1
+}
 Set-StrictMode -Version Latest
 $root = $PSScriptRoot
 $versionFile = Join-Path $root 'VERSION'
@@ -45,17 +51,18 @@ $updates[$versionFile] = $version + $(if ($old.EndsWith("`n")) { $newline })
 if ($PSCmdlet.ShouldProcess($root, "同步应用版本为 $version")) {
     foreach ($path in $updates.Keys) { [System.IO.File]::WriteAllText($path, $updates[$path], [System.Text.UTF8Encoding]::new($false)) }
     $checks = @(
-        (Get-Content (Join-Path $root 'VERSION') -Raw).Trim(),
-        (Get-Content (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version,
-        (Get-Content (Join-Path $root 'src-tauri/tauri.conf.json') -Raw | ConvertFrom-Json).version
+        [System.IO.File]::ReadAllText($versionFile).Trim(),
+        ([System.IO.File]::ReadAllText((Join-Path $root 'package.json')) | ConvertFrom-Json).version,
+        ([System.IO.File]::ReadAllText((Join-Path $root 'src-tauri/tauri.conf.json')) | ConvertFrom-Json).version
     )
     $lock = [System.IO.File]::ReadAllText((Join-Path $root 'package-lock.json'))
-    $checks += [regex]::Match($lock, '(?m)^  "version": "([^"]+)"[,]?$').Groups[1].Value
-    $checks += [regex]::Match($lock, '(?m)^    "": \{\r?\n      "name": "nexus-hub",\r?\n      "version": "([^"]+)"[,]?$').Groups[1].Value
-    $checks += [regex]::Match((Get-Content (Join-Path $root 'src-tauri/Cargo.toml') -Raw), '(?m)^version\s*=\s*"([^"]+)"\s*$').Groups[1].Value
-    $checks += [regex]::Match((Get-Content (Join-Path $root 'src-tauri/Cargo.lock') -Raw), '(?ms)^\[\[package\]\]\r?\nname = "nexus-hub"\r?\nversion = "([^"]+)"').Groups[1].Value
+    $checks += [regex]::Match($lock, '(?m)^  "version": "([^"]+)",?\r?$').Groups[1].Value
+    $checks += [regex]::Match($lock, '(?m)^    "": \{\r?\n      "name": "nexus-hub",\r?\n      "version": "([^"]+)",?\r?$').Groups[1].Value
+    $checks += [regex]::Match([System.IO.File]::ReadAllText((Join-Path $root 'src-tauri/Cargo.toml')), '(?m)^version\s*=\s*"([^"]+)"\s*$').Groups[1].Value
+    $checks += [regex]::Match([System.IO.File]::ReadAllText((Join-Path $root 'src-tauri/Cargo.lock')), '(?ms)^\[\[package\]\]\r?\nname = "nexus-hub"\r?\nversion = "([^"]+)"').Groups[1].Value
     if (@($checks | Where-Object { $_ -cne $version }).Count) { throw "版本同步校验失败：$($checks -join ', ')" }
     Write-Host "版本已同步为 $version（$($updates.Count) 个文件，所有入口校验通过）。"
 } else {
     Write-Host "预览完成：将同步 $($updates.Count) 个文件，未写入。"
 }
+Wait-NexusExit -Skip:$NoPause

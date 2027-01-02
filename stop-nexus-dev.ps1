@@ -1,4 +1,12 @@
+param([switch]$NoPause)
+
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'scripts\wait-nexus-exit.ps1')
+trap {
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+    Wait-NexusExit -Skip:$NoPause
+    exit 1
+}
 
 # Also stop an older build in this project before it can hold the desktop or data open.
 $legacySuffix = -join (112, 111, 99 | ForEach-Object { [char]$_ })
@@ -40,3 +48,4 @@ while ([System.Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties
     }
     Start-Sleep -Milliseconds 200
 }
+Wait-NexusExit -Skip:$NoPause

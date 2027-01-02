@@ -1,19 +1,21 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { desktopTooltip } from './file-path-tooltip.js';
 import { version } from '../package.json';
 
+const saveBeforePower = '请先保存尚未保存的工作。';
 const power = [
   { id: 'display_off', label: '息屏', icon: 'displayOff' },
   { id: 'lock', label: '锁屏', icon: 'lock' },
-  { id: 'restart', label: '重启', icon: 'reset', confirm: '请先保存尚未保存的工作。' },
-  { id: 'shutdown', label: '关机', icon: 'power', confirm: '请先保存尚未保存的工作。' },
+  { id: 'restart', label: '重启', icon: 'reset', title: '重启电脑？', confirm: saveBeforePower },
+  { id: 'shutdown', label: '关机', icon: 'power', title: '关闭电脑？', confirm: saveBeforePower },
 ];
-const exitApp = { id: 'exit_app', label: '退出应用', icon: 'exit', confirm: '退出后将恢复 Windows 原生桌面图标。' };
+export const exitApp = { id: 'exit_app', label: '退出应用', icon: 'exit', title: '退出万象工作台？', confirm: '退出后将恢复 Windows 桌面图标。' };
 const apps = [
   { id: 'layout', label: '自定义布局', icon: 'view' },
   { id: 'settings', label: '设置', icon: 'settings' },
-  { id: 'reset_takeover', label: '重置接管', icon: 'control', title: '恢复桌面图标、清除原生选中状态并重新接管' },
-  { id: 'restart_app', label: '重启应用', icon: 'reset' },
+  { id: 'reset_takeover', label: '重置接管', icon: 'control', hint: '恢复桌面图标、清除原生选中状态并重新接管' },
+  { id: 'restart_app', label: '重启应用', icon: 'reset', title: '重启万象工作台？', confirm: '应用将关闭后重新启动。' },
   exitApp,
 ];
 const previewAudio = { level: 68, muted: false };
@@ -59,29 +61,19 @@ function useSystemAudio(enabled) {
   return [state, error, (change) => changeAudio.current?.(change)];
 }
 
-export function ControlConfirmForm({ action, onConfirm, onCancel }) {
-  return <form onSubmit={(event) => { event.preventDefault(); onConfirm(); }}>
-    <h2 id="control-dialog-title">{action.id === 'restart' ? '重启电脑' : action.label}？</h2>
-    <p id="control-dialog-description" className="text-sm">{action.confirm}</p>
-    <div className="file-dialog-actions">
-      <button type="button" className="control" autoFocus onClick={onCancel}>取消</button>
-      <button type="submit" className="control control-confirm-action">{action.label}</button>
-    </div>
-  </form>;
-}
-
-export function ExitConfirmation() {
+export function ControlConfirmation({ actionId }) {
   const dialog = useRef(null);
+  const action = [...power, ...apps].find(({ id }) => id === actionId);
+  const answer = (confirmed) => invoke('answer_control_confirmation', { confirmed }).catch(console.error);
   useLayoutEffect(() => { dialog.current.showModal(); }, []);
-  const answer = (confirmed) => invoke('answer_control_exit', { confirmed }).catch(console.error);
   return <dialog ref={dialog} className="exit-confirm-dialog" aria-labelledby="control-dialog-title" aria-describedby="control-dialog-description"
     onCancel={(event) => { event.preventDefault(); answer(false); }}>
-    <form onSubmit={(event) => { event.preventDefault(); answer(true); }}>
-      <h2 id="control-dialog-title">退出万象工作台？</h2>
-      <p id="control-dialog-description">退出后将恢复 Windows 桌面图标。</p>
+    <form onSubmit={(event) => { event.preventDefault(); answer(Boolean(action?.confirm)); }}>
+      <h2 id="control-dialog-title">{action?.title ?? '无法确认操作'}</h2>
+      <p id="control-dialog-description">{action?.confirm}</p>
       <div className="exit-confirm-actions">
         <button type="button" autoFocus onClick={() => answer(false)}>取消</button>
-        <button type="submit">退出</button>
+        {action?.confirm && <button type="submit">{action === exitApp ? '退出' : action.label}</button>}
       </div>
     </form>
   </dialog>;
@@ -92,7 +84,7 @@ export function ControlPanel({ preview, online, busy, onAction, Icon }) {
   const audio = preview ? previewAudio : online ? actualAudio : null;
   const renderActions = (actions) => actions.map((action) => <button key={action.id} className="control" type="button"
     data-danger={action.id === 'shutdown' || undefined} disabled={busy || (!online && ['settings', 'layout'].includes(action.id))}
-    onClick={() => onAction(action)} title={action.title}><Icon name={action.icon} /><span>{action.label}</span></button>);
+    onClick={() => onAction(action)} {...desktopTooltip(action.hint)}><Icon name={action.icon} /><span>{action.label}</span></button>);
 
   return <>
     <h2 className="control-panel-title"><span>控制面板</span><span className="control-panel-version">万象 v{version}</span></h2>
@@ -100,7 +92,7 @@ export function ControlPanel({ preview, online, busy, onAction, Icon }) {
       <section className="control-panel-group" aria-label="系统">
         <h3>系统</h3>
         <div className="control-panel-actions control-panel-power">{renderActions(power)}</div>
-        <div className="control-panel-audio" title={audioError || undefined}>
+        <div className="control-panel-audio" {...desktopTooltip(audioError)}>
           <button className="control-panel-mute" type="button" aria-label="静音" aria-pressed={audio?.muted ?? false}
             disabled={busy || !audio} onClick={() => setAudio({ muted: !audio.muted })}>
             <Icon name={audio?.muted ? 'muted' : 'volume'} />

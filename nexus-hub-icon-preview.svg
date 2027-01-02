@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64" role="img" aria-labelledby="title">
+  <title id="title">Nexus Hub — 拼合的 N</title>
+  <rect width="64" height="64" rx="7.5" fill="#fff"/>
+  <g fill="none" stroke="#000" stroke-width="1.35" stroke-linejoin="round">
+    <path d="M12 12H22L34.5 27L26.5 33.4L22 28V52H12Z"/>
+    <path d="M52 52H42L29.5 37L37.5 30.6L42 36V12H52Z"/>
+  </g>
+</svg>

@@ -1,4 +1,5 @@
-use std::{io, ptr::null_mut};
+use crate::desktop_trace;
+use std::{io, ptr::null_mut, time::Instant};
 use windows_sys::Win32::{
     Foundation::{HWND, POINT, RECT},
     Graphics::Dwm::DwmFlush,
@@ -35,6 +36,7 @@ pub fn clip(window: HWND, panels: &[[i32; 4]], winrust: bool) -> io::Result<()> 
         && unsafe { GetWindowRgnBox(window, &mut RECT::default()) } == NULLREGION;
     set_region(window, panels, bounds, !winrust || panels.is_empty())?;
     if winrust && !panels.is_empty() {
+        let start = desktop_trace::enabled().then(Instant::now);
         let painted = unsafe {
             RedrawWindow(
                 window, null_mut(), null_mut(),
@@ -43,6 +45,9 @@ pub fn clip(window: HWND, panels: &[[i32; 4]], winrust: bool) -> io::Result<()> 
         };
         // Do not hand off native icons while the newly exposed pixels are still queued.
         let result = if first_reveal { unsafe { DwmFlush() } } else { 0 };
+        if let Some(start) = start {
+            desktop_trace::record("native.repaint", format_args!("first_reveal={first_reveal} painted={} dwm_result={result} elapsed_us={}", painted != 0, start.elapsed().as_micros()));
+        }
         if painted == 0 || result < 0 {
             set_region(window, &[], bounds, true)?;
             return Err(io::Error::other("无法完成 WinRust 桌面首帧重绘"));
@@ -73,9 +78,10 @@ fn set_region(window: HWND, panels: &[[i32; 4]], bounds: RECT, redraw: bool) -> 
     if !included {
         return Err(io::Error::other("桌面没有可操作的容器"));
     }
-    if unsafe { SetWindowRgn(window, region.0, redraw.into()) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
+    let applied = unsafe { SetWindowRgn(window, region.0, redraw.into()) } != 0;
+    let error = (!applied).then(io::Error::last_os_error);
+    desktop_trace::record("native.region", format_args!("rectangles={} redraw={redraw} applied={applied}", panels.len()));
+    if let Some(error) = error { return Err(error); }
     // SetWindowRgn owns the handle once it succeeds.
     std::mem::forget(region);
     Ok(())
@@ -125,6 +131,7 @@ pub fn expand(window: HWND, parent: HWND, initial: bool) -> io::Result<Vec<Scree
     let mut old = RECT::default();
     if unsafe { GetWindowRect(window, &mut old) } == 0 { return Err(io::Error::last_os_error()); }
     if [old.left, old.top, old.right, old.bottom] != [left, top, right, bottom] {
+        desktop_trace::record("native.display-layout", format_args!("screens={} initial={initial} from={:?} to={:?}", screens.len(), [old.left, old.top, old.right, old.bottom], [left, top, right, bottom]));
         let mut origin = POINT { x: left, y: top };
         unsafe { MapWindowPoints(null_mut(), parent, &mut origin, 1) };
         let bounds = RECT { right: right - left, bottom: bottom - top, ..Default::default() };

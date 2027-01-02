@@ -7,11 +7,21 @@ export const global = (rect, s) => ({ ...rect, x: rect.x + s.x, y: rect.y + s.y 
 export const screenForRect = (screens, rect) => screens.find((s) => fits(local(rect, s), [], s));
 export const savedPanelPosition = (rect, s) => ({ x: rect.x - s.x, y: rect.y - s.y, width: rect.width, height: rect.height, screen: s.id });
 
+const scaledRect = (rect, scale) => {
+  const [x, y, right, bottom] = rect.map((n) => Math.round(n / scale));
+  return { x, y, width: right - x, height: bottom - y };
+};
+
 export function workAreas(raw, { width, height, scale }) {
-  return raw?.length ? raw.map(({ id, rect }) => {
-    const [x, y, right, bottom] = rect.map((n) => Math.round(n / scale));
-    return { id, x, y, width: right - x, height: bottom - y };
-  }) : [{ id: undefined, x: 0, y: 0, width, height }];
+  return raw?.length ? raw.map(({ id, rect }) => ({ id, ...scaledRect(rect, scale) }))
+    : [{ id: undefined, x: 0, y: 0, width, height }];
+}
+
+export function screenPreview(area, monitor, scale) {
+  const frame = monitor ? scaledRect(monitor, scale) : area;
+  const reserved = [area.y - frame.y, frame.x + frame.width - area.x - area.width,
+    frame.y + frame.height - area.y - area.height, area.x - frame.x].map((n) => Math.max(0, n));
+  return { frame, reserved };
 }
 
 export function wallpaperRects(screens, scale) {

@@ -1,5 +1,6 @@
 use crate::desktop_menu;
 use std::{
+    cell::RefCell,
     ffi::OsString,
     fs,
     io::{self, Read, Write},
@@ -29,10 +30,11 @@ use windows_sys::{
                 QueryFullProcessImageNameW, WaitForMultipleObjects},
         },
         UI::{
+            Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent},
             Shell::{FOLDERID_Desktop, FOLDERID_PublicDesktop, SHGetKnownFolderPath},
             WindowsAndMessaging::{
-                FindWindowExW, GetParent, GetShellWindow, GetWindow, GetWindowLongPtrW,
-                GetWindowThreadProcessId, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOP,
+                EVENT_OBJECT_HIDE, EVENT_OBJECT_REORDER, EVENT_OBJECT_SHOW, FindWindowExW, GetParent, GetShellWindow, GetWindow, GetWindowLongPtrW,
+                GetWindowThreadProcessId, GWL_EXSTYLE, GWL_STYLE, GW_HWNDPREV, HWND_TOP, WINEVENT_OUTOFCONTEXT,
                 IsWindowVisible, SW_HIDE, SW_SHOWNOACTIVATE, SWP_ASYNCWINDOWPOS,
                 SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
                 SetWindowPos, ShowWindowAsync, WS_EX_LAYERED, WS_VISIBLE,
@@ -292,6 +294,60 @@ pub(crate) fn keep_above_wallpaper_input(window: HWND, view: View) -> io::Result
     place_above_desktop_sibling(window, overlay)
 }
 
+struct WallpaperOrderWatch {
+    hook: HWINEVENTHOOK,
+    canvas: HWND,
+    view: View,
+}
+
+impl Drop for WallpaperOrderWatch {
+    fn drop(&mut self) {
+        unsafe { UnhookWinEvent(self.hook) };
+    }
+}
+
+thread_local! {
+    static WALLPAPER_ORDER: RefCell<Option<WallpaperOrderWatch>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn watch_wallpaper_order(canvas: HWND, view: View) -> io::Result<()> {
+    if !view.winrust { return Ok(()); }
+    // WinRust can raise the wallpaper between screen polls. Receive the change on the UI thread.
+    let first_event = if crate::desktop_trace::enabled() { EVENT_OBJECT_SHOW } else { EVENT_OBJECT_REORDER };
+    let hook = unsafe {
+        SetWinEventHook(first_event, EVENT_OBJECT_REORDER, null_mut(),
+            Some(wallpaper_event), view.pid, 0, WINEVENT_OUTOFCONTEXT)
+    };
+    if hook.is_null() { return Err(io::Error::last_os_error()); }
+    WALLPAPER_ORDER.with(|slot| slot.replace(Some(WallpaperOrderWatch { hook, canvas, view })));
+    keep_above_wallpaper_input(canvas, view)
+}
+
+pub(crate) fn stop_wallpaper_order_watch() {
+    WALLPAPER_ORDER.with(|slot| slot.take());
+}
+
+unsafe extern "system" fn wallpaper_event(
+    hook: HWINEVENTHOOK, event: u32, hwnd: HWND, object: i32, child: i32, _: u32, _: u32,
+) {
+    let _ = WALLPAPER_ORDER.try_with(|slot| {
+        let target = slot.borrow().as_ref().filter(|watch| watch.hook == hook)
+            .map(|watch| (watch.canvas, watch.view));
+        let Some((canvas, view)) = target else { return; };
+        if event == EVENT_OBJECT_REORDER && hwnd == view.host {
+            if let Err(error) = keep_above_wallpaper_input(canvas, view) {
+                crate::startup_log::record("desktop.input.order.error", error);
+            }
+        } else if matches!(event, EVENT_OBJECT_SHOW | EVENT_OBJECT_HIDE) && object == 0 && child == 0 {
+            let parent = unsafe { GetParent(hwnd) };
+            let layer = if hwnd == view.host { "host" } else if parent == view.host { "child" }
+                else if !parent.is_null() && unsafe { GetParent(parent) } == view.host { "grandchild" }
+                else { return; };
+            crate::desktop_trace::record("native.wallpaper-visibility", format_args!("layer={layer} visible={}", event == EVENT_OBJECT_SHOW));
+        }
+    });
+}
+
 fn place_above_desktop_sibling(window: HWND, overlay: HWND) -> io::Result<()> {
     let mut above = unsafe { GetWindow(window, GW_HWNDPREV) };
     while !above.is_null() && above != overlay {
@@ -305,7 +361,9 @@ fn place_above_desktop_sibling(window: HWND, overlay: HWND) -> io::Result<()> {
     let moved = unsafe {
         SetWindowPos(window, insert_after, 0, 0, 0, 0, SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE)
     };
-    if moved == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    let result = if moved == 0 { Err(io::Error::last_os_error()) } else { Ok(()) };
+    crate::desktop_trace::record("native.wallpaper-order", format_args!("restored={}", result.is_ok()));
+    result
 }
 
 fn visible(window: HWND) -> bool {

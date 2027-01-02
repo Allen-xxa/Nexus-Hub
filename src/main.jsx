@@ -4,16 +4,17 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import { emitTo, listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { getCurrentWindow } from '@tauri-apps/api/window';
-import { dropTiles, global as onCanvas, local as onScreen, projectPanels, projectTiles, retainDesktopPositions, savedPanelPosition, screenAt, screenForRect, wallpaperRects, workAreas } from './work-areas.js';
-import { combinePanels, defaultLayout, defaultPanelSize, detachPanelPosition, fits, groupItems, guidedPlacement, insertManualItems, isWidget, LIMIT, loadLayout, magneticPlacement, manualItems, newPanelPlacement, outsideStack, panelFrames, panelRect, placement, relocateLayout, removePanel, reorderTabs, rewriteFilePaths, splitPanel, storeLayout, upgradeControlPanel } from './layout.js';
+import { dropTiles, global as onCanvas, local as onScreen, projectPanels, projectTiles, retainDesktopPositions, savedPanelPosition, screenAt, screenForRect, screenPreview, wallpaperRects, workAreas } from './work-areas.js';
+import { combinePanels, defaultLayout, defaultPanelSize, detachPanelPosition, fits, freePosition, groupItems, guidedGroupPlacement, guidedPlacement, insertManualItems, isWidget, LIMIT, loadLayout, magneticPlacement, manualItems, newPanelPlacement, outsideStack, panelFrames, panelRect, placement, relocateLayout, removePanel, reorderTabs, rewriteFilePaths, splitPanel, storeLayout, upgradeControlPanel } from './layout.js';
+import { useDesktopTrace } from './desktop-trace.js';
 import { fileInsertion } from './file-insertion.js';
-import { filePathHint, useFilePathTooltip } from './file-path-tooltip.js';
+import { desktopTooltip, filePathHint, startDesktopTooltips } from './file-path-tooltip.js';
 import { followMappedFolder, mappedTrail } from './mapped-navigation.js';
 import { nativeGroupPreview, previewBounds } from './group-preview.js';
 import { boxSelection, clickSelection, intersectsSelection } from './selection.js';
 import ClockFace, { useClockWeather } from './clock.jsx';
 import { clockKey, readClockSettings } from './clock-weather.js';
-import { ControlConfirmForm, ControlPanel, ExitConfirmation } from './control-panel.jsx';
+import { ControlConfirmation, ControlPanel, exitApp } from './control-panel.jsx';
 import { PomodoroFace, usePomodoro } from './pomodoro.jsx';
 import { initialTimer } from './pomodoro-timer.js';
 import { NotesCard } from './notes.jsx';
@@ -67,11 +68,11 @@ function MappedBreadcrumb({ trail, onNavigate }) {
   const current = trail.at(-1);
   useLayoutEffect(() => { parts.current.scrollLeft = parts.current.scrollWidth; }, [current]);
   return <nav className="mapped-breadcrumb" aria-label="目录导航">
-    <button type="button" className="icon-control panel-ghost" aria-label="返回上一级" title="返回上一级" onClick={(event) => onNavigate(trail.at(-2), event.currentTarget)}><Icon name="up" /></button>
+    <button type="button" className="icon-control panel-ghost" aria-label="返回上一级" {...desktopTooltip('返回上一级')} onClick={(event) => onNavigate(trail.at(-2), event.currentTarget)}><Icon name="up" /></button>
     <ol ref={parts} onWheel={(event) => { if (!event.deltaX) event.currentTarget.scrollLeft += event.deltaY; }}>
       {trail.map((path, i) => <li key={path}>
         {i > 0 && <Icon name="chevron" />}
-        <button type="button" className="panel-ghost" title={path} aria-current={path === current ? 'location' : undefined} onClick={(event) => onNavigate(path, event.currentTarget)}>{fileName(path.replace(/[\\/]+$/, ''))}</button>
+        <button type="button" className="panel-ghost" {...desktopTooltip(path)} aria-current={path === current ? 'location' : undefined} onClick={(event) => onNavigate(path, event.currentTarget)}>{fileName(path.replace(/[\\/]+$/, ''))}</button>
       </li>)}
     </ol>
   </nav>;
@@ -119,6 +120,7 @@ const directions = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], A
 const resizeHandles = [['nw', '左上角'], ['n', '上边'], ['ne', '右上角'], ['e', '右边'], ['se', '右下角'], ['s', '下边'], ['sw', '左下角'], ['w', '左边']];
 const detailsMinWidth = 444;
 const emptySelection = { paths: new Set(), anchor: null };
+const frameKey = (panel) => panel.frameId ?? panel.id;
 function FileIcon({ path, kind, scale, iconSize }) {
   const ref = useRef();
   const [src, setSrc] = useState(null);
@@ -158,7 +160,7 @@ function ViewMenu({ panel, view, columns, iconSize, listColumns, sort, items, op
   const id = `panel-view-${panel.id}`;
   const canShowDetails = panel.width >= detailsMinWidth;
   return <>
-    <button type="button" className="icon-control panel-ghost" popoverTarget={id} aria-label={`${panel.name}：查看方式`} title="查看方式"><Icon name="view" /></button>
+    <button type="button" className="icon-control panel-ghost" popoverTarget={id} aria-label={`${panel.name}：查看方式`} {...desktopTooltip('查看方式')}><Icon name="view" /></button>
     <div className="panel-actions panel-view-menu" id={id} popover="auto" role="group" aria-label={`${panel.name}的查看方式`} onToggle={onToggle}>
       {viewMenuItems.map(([mode, label, optionsLabel]) => {
         const submenuId = `${id}-${mode}`;
@@ -176,7 +178,7 @@ function ViewMenu({ panel, view, columns, iconSize, listColumns, sort, items, op
           <div className="panel-view-row" onPointerEnter={(event) => {
             if (event.pointerType !== 'touch') open(event.currentTarget.firstElementChild);
           }}>
-            <button type="button" className="panel-view-choice" aria-pressed={sorting ? undefined : view === mode} aria-disabled={disabled || undefined} aria-controls={submenuId} aria-expanded={openMenus.some((menu) => menu.id === submenuId)} title={disabled ? `容器至少需要 ${detailsMinWidth} px 宽` : undefined} onClick={(event) => {
+            <button type="button" className="panel-view-choice" aria-pressed={sorting ? undefined : view === mode} aria-disabled={disabled || undefined} aria-controls={submenuId} aria-expanded={openMenus.some((menu) => menu.id === submenuId)} {...desktopTooltip(disabled ? `容器至少需要 ${detailsMinWidth} px 宽` : undefined)} onClick={(event) => {
               if (!sorting && !disabled && view !== mode) save({ view: mode });
               open(event.currentTarget);
             }} onKeyDown={(event) => {
@@ -216,7 +218,16 @@ function ViewMenu({ panel, view, columns, iconSize, listColumns, sort, items, op
   </>;
 }
 
-const reportStartup = (stage) => invoke('startup_stage', { stage }).catch(() => {});
+const reportStartup = (stage, detail) => invoke('startup_stage', { stage, detail }).catch(() => {});
+const layoutDraftKey = 'nexus:layout-draft';
+
+function recoverLayoutDraft(panels) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(layoutDraftKey));
+    if (saved?.base === JSON.stringify(panels) && Array.isArray(saved.draft)) return saved.draft;
+  } catch { /* Draft recovery is optional; the committed layout is authoritative. */ }
+  return null;
+}
 
 function Workbench({ saved }) {
   useEffect(() => { reportStartup('loaded'); }, []);
@@ -229,27 +240,31 @@ function Workbench({ saved }) {
   const savingLayout = useRef(false);
   const [todoPickerRect, setTodoPickerRect] = useState(null);
   const todoStore = useTodos();
-  const [controlConfirm, setControlConfirm] = useState(null);
   const [resettingTakeover, setResettingTakeover] = useState(false);
   const [clockSettings, setClockSettings] = useState(() => readClockSettings(storage.getItem(clockKey)));
   const clockWeather = useClockWeather(clockSettings, layout.panels.some((panel) => panel.kind === 'clock'));
   const [controlBusy, setControlBusy] = useState(false);
+  const controlRunning = useRef(false);
   const [controlNotice, setControlNotice] = useState('');
   useEffect(() => {
     if (!controlNotice) return;
     const timer = setTimeout(() => setControlNotice(''), 3500);
     return () => clearTimeout(timer);
   }, [controlNotice]);
-  const controlDialogElement = useRef();
-  const modalOpen = controlConfirm;
+  const modalOpen = controlBusy;
   const [fileRename, setFileRename] = useState(null);
   const renameInput = useRef();
   const [fileBusy, setFileBusy] = useState(false);
   const workbenchElement = useRef();
   const handleFileKeyboard = useRef();
   const refreshDesktop = useRef();
-  const [draft, setDraft] = useState(null);
-  const [layoutSelection, setLayoutSelection] = useState(null);
+  const [draft, setDraft] = useState(() => saved.error ? null : recoverLayoutDraft(saved.layout.panels));
+  useLayoutEffect(() => {
+    if (draft === null) return;
+    try { localStorage.setItem(layoutDraftKey, JSON.stringify({ base: JSON.stringify(layout.panels), draft })); }
+    catch { /* Live drafts remain available until the window closes. */ }
+  }, [draft, layout.panels]);
+  const [layoutSelection, setLayoutSelection] = useState(emptySelection.paths);
   const [layoutError, setLayoutError] = useState('');
   const [previewScale, setPreviewScale] = useState(1);
   const [wallpaper, setWallpaper] = useState(null);
@@ -273,16 +288,22 @@ function Workbench({ saved }) {
   }, []);
   const [bounds, setBounds] = useState(viewport);
   const [screenData, setScreenData] = useState(null);
+  const [hostReady, setHostReady] = useState(false);
   const screens = useMemo(() => workAreas(screenData, bounds), [screenData, bounds]);
   const primary = screens[0];
   const home = layout.homeScreen ?? primary.id;
   const [editorScreen, setEditorScreen] = useState();
   const editorArea = screens.find((s) => s.id === editorScreen) ?? primary;
+  const [previewScreenId, setPreviewScreenId] = useState();
+  const previewArea = screens.find((s) => s.id === previewScreenId) ?? editorArea;
+  const { frame: previewFrame, reserved: taskbarInsets } = screenPreview(previewArea, screenData?.find((s) => s.id === previewArea.id)?.monitor, bounds.scale);
+  const hasTaskbar = taskbarInsets.some(Boolean);
   const areaAt = (x, y) => screenAt(screens, x, y);
+  const placementAreaAt = (x, y) => editingLayout ? screenAt([previewArea], x, y) : areaAt(x, y);
   const areaFor = (rect) => screenForRect(screens, rect);
   const fitsArea = (rect, others, area = areaFor(rect)) => !!area && fits(onScreen(rect, area), others.map((p) => onScreen(p, area)), area);
   const placePanel = (point, kind, context) => {
-    const areas = point ? [areaAt(...point)].filter(Boolean) : editingLayout ? [editorArea, ...screens.filter((s) => s !== editorArea)] : screens;
+    const areas = point ? [placementAreaAt(...point)].filter(Boolean) : editingLayout ? [previewArea] : screens;
     for (const area of areas) {
       const peers = panels.filter((p) => areaFor(p) === area).map((p) => onScreen(p, area));
       const position = newPanelPlacement(peers, area, point && [point[0] - area.x, point[1] - area.y], kind, context);
@@ -345,6 +366,10 @@ function Workbench({ saved }) {
     const { x, y, width, height } = frame;
     return { ...panelsById.get(boxStacks[frame.id].active), x, y, width, height, frameId: frame.id };
   }), [showDesktop, frames, boxStacks, panelsById, screens, home]);
+  const previewPanels = editingLayout ? panels.filter((panel) => areaFor(panel) === previewArea) : panels;
+  const selectedPanels = editingLayout ? previewPanels.filter((panel) => layoutSelection.has(frameKey(panel))) : [];
+  const selectedPanel = selectedPanels.length === 1 ? selectedPanels[0] : null;
+  const layoutGroup = (panel) => editingLayout && layoutSelection.has(frameKey(panel)) ? selectedPanels : [panel];
   const looseMetadata = useMemo(() => new Map([...linked, ...desktop].map((item) => [item.path, item])), [linked, desktop]);
   const metadata = useMemo(() => new Map([...looseMetadata, ...[...mapped.values()].flatMap(({ items }) => items.map((item) => [item.path, item]))]), [looseMetadata, mapped]);
   const at = (x, y) => panels.find((panel) => {
@@ -381,8 +406,8 @@ function Workbench({ saved }) {
   const desktopOrder = useMemo(() => [...tiles].sort((a, b) => a.x - b.x || a.y - b.y).map(({ path }) => path), [tiles]);
   // Explorer still uses a full hit surface during gestures; WinRust exposes only what it paints.
   const regions = editingLayout ? [[editorArea.x, editorArea.y, editorArea.x + editorArea.width, editorArea.y + editorArea.height]]
-    : !winrust && (modalOpen || moving || dragged || marquee?.desktop) ? screens.map(({ x, y, width, height }) => [x, y, x + width, y + height])
-      : [...panels.filter((panel) => !pinnedNotes.has(panel.id) && (!winrust || panel.id !== moving?.id)), ...tiles, ...(status ? [statusRect] : [])].map((panel) => {
+    : !winrust && (moving || dragged || marquee?.desktop) ? screens.map(({ x, y, width, height }) => [x, y, x + width, y + height])
+      : [...panels.filter((panel) => !pinnedNotes.has(panel.id) && (!winrust || panel.id !== moving?.members?.[0]?.id)), ...tiles, ...(status ? [statusRect] : [])].map((panel) => {
     const { left, top, width, height } = panelRect(panel);
     return [left, top, left + width, top + height];
   });
@@ -402,10 +427,6 @@ function Workbench({ saved }) {
       tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   }, [active, boxStacks, editingLayout, bounds.width, layout.panels]);
-
-  useLayoutEffect(() => {
-    if (controlConfirm) controlDialogElement.current.showModal();
-  }, [controlConfirm]);
 
   useLayoutEffect(() => {
     if (!fileRename) return;
@@ -458,14 +479,14 @@ function Workbench({ saved }) {
     if (!editingLayout) return;
     const space = editorSpace.current;
     const fitPreview = () => {
-      const scale = Math.min(1, space.clientWidth / bounds.width, space.clientHeight / bounds.height);
+      const scale = Math.min(1, space.clientWidth / previewFrame.width, space.clientHeight / previewFrame.height);
       if (scale > 0) setPreviewScale(scale);
     };
     fitPreview();
     const observer = new ResizeObserver(fitPreview);
     observer.observe(space);
     return () => observer.disconnect();
-  }, [editingLayout, bounds]);
+  }, [editingLayout, previewFrame.width, previewFrame.height]);
 
   useEffect(() => {
     if (!editingLayout) { setWallpaper(null); return; }
@@ -481,8 +502,14 @@ function Workbench({ saved }) {
     async function refresh() {
       try {
         const next = await invoke('desktop_screens');
+        if (stopped) return;
+        setHostReady(Boolean(next?.length));
+        if (!next?.length) {
+          takeoverStarted.current = false;
+          return;
+        }
         const key = JSON.stringify(next);
-        if (!stopped && key !== previous) {
+        if (key !== previous) {
           previous = key;
           finishLatest.current(null, true);
           desktopMarquee.current = null;
@@ -491,7 +518,11 @@ function Workbench({ saved }) {
           setScreenData(next);
         }
       } catch (message) {
-        if (!stopped) setError(`无法同步显示器：${message}`);
+        if (!stopped) {
+          setHostReady(false);
+          takeoverStarted.current = false;
+          setError(`无法同步显示器：${message}`);
+        }
       } finally {
         if (!stopped) timer = setTimeout(refresh, 850);
       }
@@ -500,11 +531,12 @@ function Workbench({ saved }) {
     return () => { stopped = true; clearTimeout(timer); };
   }, []);
 
-  const preparingSurface = !screenData || (!ready && !scanError);
+  const preparingSurface = !hostReady || !screenData || (!ready && !scanError);
   // Revealing the WinRust surface before its native icons are hidden can break transparency.
   const waitingForTakeover = winrust && !takeoverSettled && !scanError && !saved.error && (desktopMenuReady || !error);
   const surfaceHidden = preparingSurface || hideDesktopContents || waitingForTakeover || resettingTakeover;
-  useFilePathTooltip(workbenchElement, !surfaceHidden && !editingLayout && !modalOpen && !fileRename);
+  useDesktopTrace(resettingTakeover ? 'resetting_takeover' : preparingSurface ? 'preparing'
+    : waitingForTakeover ? 'waiting_for_takeover' : hideDesktopContents ? 'hidden_by_user' : 'visible', screenData, editingLayout, Boolean(wallpaper?.image));
   const surfaceRectangles = surfaceHidden ? '[]' : rectangles;
   useLayoutEffect(() => {
     let outdated = false;
@@ -515,7 +547,7 @@ function Workbench({ saved }) {
       ...surface.querySelectorAll('.todo-picker'),
       ...(winrust && !editingLayout ? surface.querySelectorAll([
         '.container-panel[data-dragging="true"]', '.placement-preview',
-        '.file-insert-marker:not([hidden])', '.file-dialog[open]',
+        '.file-insert-marker:not([hidden])',
         '.file-drag-ghost:not([hidden]):not(.group-drag-ghost)', '.file-drag-ghost:not([hidden]) .group-drag-part',
       ].join(',')) : []),
     ];
@@ -540,7 +572,7 @@ function Workbench({ saved }) {
       if (!outdated) { setShapeReady(null); setShapeError(String(message)); }
     });
     return () => { outdated = true; };
-  }, [surfaceRectangles, surfaceHidden, openMenus, todoPickerRect, bounds, screenData, winrust, editingLayout, moving, controlConfirm, fileGhostPosition]);
+  }, [surfaceRectangles, surfaceHidden, openMenus, todoPickerRect, bounds, screenData, winrust, editingLayout, moving, fileGhostPosition]);
 
   useEffect(() => {
     let stopped = false;
@@ -548,6 +580,7 @@ function Workbench({ saved }) {
     let scanning = false;
     let changed = false;
     let scanFailureLogged = false;
+    let rebuilding = false;
     async function scan() {
       scanning = true;
       changed = false;
@@ -556,8 +589,9 @@ function Workbench({ saved }) {
         if (!stopped) { setDesktop(data); setReady(true); setScanError(''); }
       } catch (message) {
         if (!stopped) {
-          setScanError(String(message));
-          if (!scanFailureLogged) reportStartup('desktop_scan_failed');
+          const detail = String(message);
+          setScanError(detail);
+          if (!scanFailureLogged) reportStartup('desktop_scan_failed', detail);
           scanFailureLogged = true;
         }
       } finally {
@@ -585,12 +619,24 @@ function Workbench({ saved }) {
       if (!stopped) onDesktopPointer.current(payload);
     });
     desktopClick.catch(() => { if (!stopped) setError('无法监听桌面空白点击。'); });
+    const hostChange = listen('desktop-host-changing', async () => {
+      if (stopped || rebuilding) return;
+      rebuilding = true;
+      try {
+        if (!await storage.flush()) throw '有修改尚未保存，工作台未切换。';
+        if (!stopped) await invoke('rebuild_desktop_window');
+      } catch (message) {
+        if (!stopped) setError(`无法切换桌面宿主：${message}`);
+      } finally { rebuilding = false; }
+    });
+    hostChange.catch(() => { if (!stopped) setError('无法监听桌面宿主切换。'); });
     const menuListeners = [
       listen('desktop-create-panel', ({ payload }) => { if (!stopped) onDesktopCreate.current(undefined, payload); }),
       listen('desktop-create-mapped-panel', ({ payload }) => { if (!stopped) onDesktopCreate.current('mapped', payload); }),
       listen('desktop-edit-layout', ({ payload }) => { if (!stopped) onDesktopEdit.current(payload); }),
       listen('desktop-open-settings', () => { if (!stopped) openSettings(); }),
-      listen('desktop-exit-workbench', () => { if (!stopped) run('exit_workbench'); }),
+      listen('desktop-exit-workbench', () => { if (!stopped) runControl(exitApp); }),
+      listen('portable-update-exit', () => { if (!stopped) runControl(exitApp, true); }),
     ];
     Promise.all(menuListeners).then(() => {
       if (!stopped) setDesktopMenuReady(true);
@@ -607,6 +653,7 @@ function Workbench({ saved }) {
       listener.then((unlisten) => unlisten(), () => {});
       dragPosition.then((unlisten) => unlisten(), () => {});
       desktopClick.then((unlisten) => unlisten(), () => {});
+      hostChange.then((unlisten) => unlisten(), () => {});
       menuListeners.forEach((listener) => listener.then((unlisten) => unlisten(), () => {}));
     };
   }, []);
@@ -614,7 +661,7 @@ function Workbench({ saved }) {
   useEffect(() => {
     if (takeoverStarted.current || !ready || preparingSurface || shapeReady !== surfaceRectangles || !desktopMenuReady || scanError || saved.error) return;
     takeoverStarted.current = true;
-    run('start_takeover');
+    startTakeover();
   }, [ready, preparingSurface, shapeReady, surfaceRectangles, desktopMenuReady, scanError, saved.error]);
 
   useEffect(() => {
@@ -777,7 +824,7 @@ function Workbench({ saved }) {
     const next = [...sourcePanels, panel];
     if (editingLayout) {
       setDraft(next);
-      setLayoutSelection(panel.id);
+      setLayoutSelection(new Set([panel.id]));
       setLayoutError('');
     } else if (await save({ ...layout, panels: next })) {
       setContentsHidden(false);
@@ -830,8 +877,10 @@ function Workbench({ saved }) {
     setMarquee(null);
     setOver(null);
     setLayoutError('');
-    setLayoutSelection(null);
-    setEditorScreen(position ? areaAt(...position.map((value) => value / bounds.scale))?.id : undefined);
+    setLayoutSelection(emptySelection.paths);
+    const screen = position ? areaAt(...position.map((value) => value / bounds.scale))?.id : undefined;
+    setEditorScreen(screen);
+    setPreviewScreenId(screen);
     setDraft(layout.panels);
   };
 
@@ -843,6 +892,7 @@ function Workbench({ saved }) {
       if (apply) for (const id of pinnedNotes) {
         if (!draft.some((panel) => panel.id === id)) invoke('set_note_card_pin', { id }).catch((message) => setError(String(message)));
       }
+      try { localStorage.removeItem(layoutDraftKey); } catch { /* The committed layout stays intact. */ }
       setDraft(null);
     }
   }
@@ -850,7 +900,27 @@ function Workbench({ saved }) {
   function previewPoint(event) {
     if (!editingLayout) return [event.clientX, event.clientY];
     const { left, top } = editorStage.current.getBoundingClientRect();
-    return [(event.clientX - left) / previewScale, (event.clientY - top) / previewScale];
+    return [previewFrame.x + (event.clientX - left) / previewScale, previewFrame.y + (event.clientY - top) / previewScale];
+  }
+
+  function switchPreview(area) {
+    finish(null, true);
+    setPreviewScreenId(area.id);
+    setLayoutSelection(emptySelection.paths);
+    setLayoutError('');
+  }
+
+  function moveToScreen(panel, area, screenNumber) {
+    finish(null, true);
+    const peers = otherPanels(panel).filter((p) => areaFor(p) === area).map((p) => onScreen(p, area));
+    const relative = onScreen(panel, previewArea);
+    const position = fits(relative, peers, area) ? relative : freePosition(peers, area, panel);
+    if (!position) {
+      setLayoutError(`${screenNumber} 号屏没有足够的空间放置「${panel.name}」。`);
+      return;
+    }
+    positionPanel(panel.frameId ?? panel.id, savedPanelPosition(onCanvas(position, area), area));
+    setPreviewScreenId(area.id);
   }
 
   function finishTitleEdit(panel, value) {
@@ -865,7 +935,10 @@ function Workbench({ saved }) {
     skipClick.current = false;
     const element = event.currentTarget;
     const scale = editingLayout ? previewScale : 1;
-    if (editingLayout && details.panel) setLayoutSelection(details.panel.frameId ?? details.panel.id);
+    const members = details.panel && (details.resize ? [details.panel] : layoutGroup(details.panel));
+    if (editingLayout && details.panel && !event.ctrlKey && !layoutSelection.has(frameKey(details.panel))) {
+      selectLayoutPanel(details.panel, event);
+    }
     let anchor;
     let paths;
     if (details.path) {
@@ -886,7 +959,20 @@ function Workbench({ saved }) {
         (event.clientY - hit.top) / Math.max(1, hit.height)] };
     }
     element.setPointerCapture(event.pointerId);
-    gesture.current = { ...details, paths, scale, fromX: event.clientX, fromY: event.clientY, pointer: event.pointerId, element, anchor };
+    gesture.current = { ...details, paths, scale, members, ctrlKey: event.ctrlKey, fromX: event.clientX, fromY: event.clientY, pointer: event.pointerId, element, anchor };
+  }
+
+  function selectLayoutPanel(panel, { ctrlKey }) {
+    setLayoutSelection((paths) => clickSelection({ paths }, frameKey(panel), [], { ctrlKey }).paths);
+  }
+
+  function beginLayoutMarquee(event) {
+    if (event.target.closest('.container-panel') || !placementAreaAt(...previewPoint(event))) return;
+    const { left, top } = editorStage.current.getBoundingClientRect();
+    const x = left + (previewArea.x - previewFrame.x) * previewScale;
+    const y = top + (previewArea.y - previewFrame.y) * previewScale;
+    begin(event, { marquee: true, layoutMarquee: true, previous: { paths: layoutSelection }, shiftKey: event.shiftKey,
+      limits: { left: x, top: y, right: x + previewArea.width * previewScale, bottom: y + previewArea.height * previewScale } });
   }
 
   function beginPanelMarquee(event) {
@@ -902,11 +988,20 @@ function Workbench({ saved }) {
   }
 
   function paintMarquee(job, x, y) {
-    const desktop = !job.scope;
-    const limits = job.scope?.getBoundingClientRect() ?? { left: 0, top: 0, right: bounds.width, bottom: bounds.height };
+    const desktop = !job.scope && !job.layoutMarquee;
+    const limits = job.limits ?? job.scope?.getBoundingClientRect() ?? { left: 0, top: 0, right: bounds.width, bottom: bounds.height };
     x = Math.max(limits.left, Math.min(limits.right, x));
     y = Math.max(limits.top, Math.min(limits.bottom, y));
     const box = { left: Math.min(job.fromX, x), top: Math.min(job.fromY, y), right: Math.max(job.fromX, x), bottom: Math.max(job.fromY, y) };
+    if (job.layoutMarquee) {
+      const [left, top] = previewPoint({ clientX: box.left, clientY: box.top });
+      const [right, bottom] = previewPoint({ clientX: box.right, clientY: box.bottom });
+      const hits = previewPanels.filter((p) => intersectsSelection({ left, top, right, bottom },
+        { left: p.x, top: p.y, right: p.x + p.width, bottom: p.y + p.height })).map(frameKey);
+      setLayoutSelection(boxSelection(job.previous, hits, job).paths);
+      setMarquee({ layout: true, left: box.left, top: box.top, width: box.right - box.left, height: box.bottom - box.top });
+      return;
+    }
     const hitBox = { ...box };
     if (!desktop) {
       const scroll = job.items.getBoundingClientRect();
@@ -968,16 +1063,30 @@ function Workbench({ saved }) {
   };
 
   const otherPanels = (panel) => panels.filter((p) => p.id !== panel.id);
-  const snapPanel = (position, others, resize, area) => {
-    if (!area) return { position };
-    const rect = onScreen(position, area);
-    const peers = others.filter((p) => areaFor(p) === area).map((p) => onScreen(p, area));
-    const result = editingLayout ? guidedPlacement(rect, peers, area, resize, Math.min(16, 8 / previewScale))
-      : { position: magneticPlacement(rect, peers, area, resize) };
-    return { position: result.position === rect ? position : onCanvas(result.position, area), guides: result.guides?.map(({ axis, at, from, to }) => ({
-      axis, at: at + area[axis], from: from + area[axis === 'x' ? 'y' : 'x'], to: to + area[axis === 'x' ? 'y' : 'x'],
-    })) };
-  };
+  function dragPlacement(members, dx, dy, resize, area) {
+    const raw = members.map((panel) => placement(panel, dx, dy, resize));
+    if (!area) return { raw, positions: raw, valid: false };
+    const memberIds = new Set(members.map(frameKey));
+    const others = panels.filter((p) => !memberIds.has(frameKey(p)) && areaFor(p) === area);
+    const peers = others.map((p) => onScreen(p, area));
+    const local = raw.map((rect) => onScreen(rect, area));
+    const tolerance = Math.min(16, 8 / previewScale);
+    const result = local.length > 1 ? guidedGroupPlacement(local, peers, area, tolerance)
+      : editingLayout ? guidedPlacement(local[0], peers, area, resize, tolerance)
+        : { position: magneticPlacement(local[0], peers, area, resize) };
+    const snapped = result.positions ?? [result.position];
+    return { raw, positions: snapped.map((rect, index) => rect === local[index] ? raw[index] : onCanvas(rect, area)),
+      valid: snapped.every((rect) => fits(rect, peers, area)), guides: result.guides?.map(({ axis, at, from, to }) => ({
+        axis, at: at + area[axis], from: from + area[axis === 'x' ? 'y' : 'x'], to: to + area[axis === 'x' ? 'y' : 'x'],
+      })) };
+  }
+
+  function commitPanelPositions(members, positions, area) {
+    const positionsById = new Map(members.map((panel, index) => [frameKey(panel), savedPanelPosition(positions[index], area)]));
+    if (members.length === 1) return positionPanel(frameKey(members[0]), positionsById.get(frameKey(members[0])));
+    setDraft(sourcePanels.map((panel) => positionsById.has(panel.id) ? { ...panel, ...positionsById.get(panel.id) } : panel));
+    setLayoutError('');
+  }
 
   function dropOrder(target, before) {
     if (target.sort?.field !== 'manual' && !Array.isArray(target.manualOrder)) return undefined;
@@ -1196,7 +1305,7 @@ function Workbench({ saved }) {
       job.y = event.clientY;
       job.frame ??= requestAnimationFrame(() => {
         job.frame = null;
-        setMoving({ id: job.panel.id, dx: job.dx, dy: job.dy, resize: job.resize, point: previewPoint({ clientX: job.x, clientY: job.y }), combine: combineTarget(job, job.x, job.y) });
+        setMoving({ members: job.members, dx: job.dx, dy: job.dy, resize: job.resize, point: previewPoint({ clientX: job.x, clientY: job.y }), combine: combineTarget(job, job.x, job.y) });
       });
     }
     job.started = true;
@@ -1211,13 +1320,15 @@ function Workbench({ saved }) {
     if (job.element.hasPointerCapture(job.pointer)) job.element.releasePointerCapture(job.pointer);
     if (job.started) skipClick.current = true;
     if (job.marquee) {
-      if (job.started) {
-        if (cancelled) setSelection(job.previous);
-        else paintMarquee(job, event.clientX, event.clientY);
-      }
+      if (cancelled) {
+        if (job.layoutMarquee) setLayoutSelection(job.previous.paths);
+        else if (job.started) setSelection(job.previous);
+      } else if (job.started) paintMarquee(job, event.clientX, event.clientY);
+      else if (job.layoutMarquee && !job.ctrlKey && !job.shiftKey) setLayoutSelection(emptySelection.paths);
       setMarquee(null);
       return;
     }
+    if (editingLayout && job.panel && !job.resize && !job.started && !cancelled) selectLayoutPanel(job.panel, job);
     if (job.started && !cancelled) {
       if (job.path) {
         const { target, insertion, sameBox, manualOrder, blocked } = fileDropAt(event.clientX, event.clientY, job);
@@ -1259,7 +1370,7 @@ function Workbench({ saved }) {
         }
       } else if (job.add) {
         const point = previewPoint(event);
-        if (areaAt(...point)) createPanel(point, job.add);
+        if (placementAreaAt(...point)) createPanel(point, job.add);
       } else {
         const target = combineTarget(job, event.clientX, event.clientY);
         if (target) {
@@ -1267,13 +1378,9 @@ function Workbench({ saved }) {
           const next = combinePanels(current, job.panel.id, target);
           if (next !== current) save(next).then((saved) => { if (saved) setSelection(emptySelection); });
         } else {
-          const others = otherPanels(job.panel);
-          const raw = placement(job.panel, (event.clientX - job.fromX) / job.scale, (event.clientY - job.fromY) / job.scale, job.resize);
-          const area = job.resize ? areaFor(job.panel) : areaAt(...previewPoint(event));
-          const { position } = snapPanel(raw, others, job.resize, area);
-          if (fitsArea(position, others, area) && area) {
-            positionPanel(job.panel.frameId ?? job.panel.id, savedPanelPosition(position, area));
-          }
+          const area = job.resize ? areaFor(job.panel) : placementAreaAt(...previewPoint(event));
+          const { positions, valid } = dragPlacement(job.members, (event.clientX - job.fromX) / job.scale, (event.clientY - job.fromY) / job.scale, job.resize, area);
+          if (valid) commitPanelPositions(job.members, positions, area);
         }
       }
     }
@@ -1293,13 +1400,14 @@ function Workbench({ saved }) {
   function adjustByKey(event, panel, resize) {
     const delta = directions[event.key];
     if (!active || !delta || (resize && !(delta[0] ? /[ew]/ : /[ns]/).test(resize))) return;
-    const frameId = panel.frameId ?? panel.id;
-    if (editingLayout) setLayoutSelection(frameId);
+    if (editingLayout && !layoutSelection.has(frameKey(panel))) selectLayoutPanel(panel, {});
     event.preventDefault();
     const step = event.shiftKey ? 1 : 10;
-    const position = placement(panel, delta[0] * step, delta[1] * step, resize);
-    const area = resize ? areaFor(panel) : areaFor(position);
-    if (area && fitsArea(position, otherPanels(panel), area)) positionPanel(frameId, savedPanelPosition(position, area));
+    const members = resize ? [panel] : layoutGroup(panel);
+    const positions = members.map((member) => placement(member, delta[0] * step, delta[1] * step, resize));
+    const area = editingLayout ? previewArea : resize ? areaFor(panel) : areaFor(positions[0]);
+    const others = panels.filter((p) => !members.includes(p));
+    if (area && positions.every((rect) => fitsArea(rect, others, area))) commitPanelPositions(members, positions, area);
   }
 
   async function applyFileAction(paths, name) {
@@ -1455,28 +1563,29 @@ function Workbench({ saved }) {
       .catch((message) => setError(String(message)));
   }
 
-  async function run(action) {
+  async function startTakeover() {
     setError('');
     try {
-      if (action === 'exit_workbench' && !await flushUserData()) throw '有修改尚未保存，请检查便笺后重试。';
-      await invoke(action);
-      if (action === 'start_takeover') setActive(true);
+      await invoke('start_takeover');
+      setActive(true);
     } catch (message) {
       setError(String(message));
     } finally {
-      if (action === 'start_takeover') setTakeoverSettled(true);
+      setTakeoverSettled(true);
     }
   }
 
-  async function runControl({ id, label }) {
-    if (controlBusy) return;
-    controlDialogElement.current?.close();
+  async function runControl({ id, label, confirm }, forUpdate = false) {
+    if (controlRunning.current) return;
+    controlRunning.current = true;
     setError('');
     setControlNotice('');
     setControlBusy(true);
     try {
-      if (id === 'exit_app' && !await invoke('confirm_control_exit')) return;
-      if (['exit_app', 'restart_app', 'shutdown', 'restart'].includes(id) && !await flushUserData()) throw '有修改尚未保存，请检查便笺后重试。';
+      if (confirm) {
+        if (!forUpdate && !await invoke('confirm_control_action', { action: id })) return;
+        if (!await flushUserData()) throw '有修改尚未保存，请检查便笺后重试。';
+      }
       if (id === 'reset_takeover' && winrust) {
         // Restoring and hiding the native icons again must happen behind an empty surface.
         setResettingTakeover(true);
@@ -1492,24 +1601,22 @@ function Workbench({ saved }) {
       setError(`${label}：${message}`);
     } finally {
       setResettingTakeover(false);
+      controlRunning.current = false;
       setControlBusy(false);
     }
   }
 
-  const movingPanel = moving && panels.find((panel) => panel.id === moving.id);
-  const raw = movingPanel && placement(movingPanel, moving.dx, moving.dy, moving.resize);
-  const others = raw ? otherPanels(movingPanel) : [];
-  const moveArea = raw && (moving.resize ? areaFor(movingPanel) : areaAt(...moving.point));
-  const { position: preview, guides } = raw ? snapPanel(raw, others, moving.resize, moveArea) : {};
-  const valid = preview && !!moveArea && fitsArea(preview, others, moveArea);
+  const movingPanel = moving?.members?.[0];
+  const { raw, positions, guides, valid } = movingPanel ? dragPlacement(moving.members, moving.dx, moving.dy, moving.resize,
+    moving.resize ? areaFor(movingPanel) : placementAreaAt(...moving.point)) : {};
   const guided = Boolean(guides?.length);
-  const shownPosition = guided ? preview : raw;
-  const placementPreview = preview && !guided && !moving.combine && (preview !== raw || !valid) && <div className="placement-preview" aria-hidden="true" data-valid={valid} data-outline={winrust && !editingLayout || undefined} style={panelRect(preview)} />;
+  const shownPositions = new Map(moving?.members?.map((panel, index) => [panel.id, (guided ? positions : raw)[index]]));
+  const placementPreview = !guided && !moving?.combine && positions?.map((position, index) => (position !== raw[index] || !valid) &&
+    <div key={moving.members[index].id} className="placement-preview" aria-hidden="true" data-valid={valid} data-outline={winrust && !editingLayout || undefined} style={panelRect(position)} />);
   const wallpaperFrame = wallpaper?.frame?.map((n, i) => n / bounds.scale + (i === 0 ? primary.x : i === 1 ? primary.y : 0));
-  const dialogOffset = { translate: `${primary.x + (primary.width - bounds.width) / 2}px ${primary.y + (primary.height - bounds.height) / 2}px` };
   const wallpaperLayers = wallpaper?.image && (wallpaper.revision && screenData?.length
     // WinRust center-crops its shared wallpaper bitmap separately to each full monitor.
-    ? wallpaperRects(screenData, bounds.scale).map((rect) => <img key={rect.id} className="layout-wallpaper" alt="" draggable={false}
+    ? wallpaperRects(screenData, bounds.scale).filter(({ id }) => id === previewArea.id).map((rect) => <img key={rect.id} className="layout-wallpaper" alt="" draggable={false}
         src={wallpaper.image} style={{ ...panelRect(rect), objectFit: 'cover' }} />)
     : wallpaperFrame && (winrust && wallpaper.mode === 'cover'
       ? <img className="layout-wallpaper" alt="" draggable={false} src={wallpaper.image} style={{ left: wallpaperFrame[0], top: wallpaperFrame[1], width: wallpaperFrame[2], height: wallpaperFrame[3], objectFit: 'cover' }} />
@@ -1543,7 +1650,7 @@ function Workbench({ saved }) {
       </div>
       {status && <p className="desktop-status" role={saved.error || shapeError || error || scanError ? 'alert' : 'status'} style={panelRect(statusRect)}>{status}</p>}
   </>;
-  const renderResizeHandles = (panel) => resizeHandles.map(([edge, label]) => <button key={edge} className="panel-resize" data-edge={edge} aria-label={`${panel.name}：从${label}调整大小`} title={!editingLayout && edge === 'se' ? '调整大小' : undefined} tabIndex={edge === 'se' ? 0 : -1} type="button" onPointerDown={(e) => begin(e, { panel, resize: edge })} onKeyDown={(e) => adjustByKey(e, panel, edge)}>{!editingLayout && edge === 'se' && <Icon name="resize" />}</button>);
+  const renderResizeHandles = (panel) => resizeHandles.map(([edge, label]) => <button key={edge} className="panel-resize" data-edge={edge} aria-label={`${panel.name}：从${label}调整大小`} {...desktopTooltip(!editingLayout && edge === 'se' ? '调整大小' : undefined)} tabIndex={edge === 'se' ? 0 : -1} type="button" onPointerDown={(e) => begin(e, { panel, resize: edge })} onKeyDown={(e) => adjustByKey(e, panel, edge)}>{!editingLayout && edge === 'se' && <Icon name="resize" />}</button>);
   function renderPanel(panel, sample = false) {
         if (isWidget(panel.kind)) {
           const isClock = panel.kind === 'clock';
@@ -1553,15 +1660,20 @@ function Workbench({ saved }) {
           const isCalendar = panel.kind === 'calendar';
           if (isNotes && !editingLayout && pinnedNotes.has(panel.id)) return null;
           const label = componentLabels[panel.kind];
-          const dragging = panel.id === movingPanel?.id;
-          const selected = editingLayout && layoutSelection === panel.id;
-          return <section key={panel.id} className={`container-panel ${isNotes ? 'notes-card' : isControl ? 'control-panel-card' : isClock ? 'clock-card' : isTodo ? 'todo-card' : isCalendar ? 'calendar-card' : 'pomodoro-card'}`} aria-label={label} style={panelRect(dragging ? shownPosition : panel)}
+          const shownPosition = !sample && shownPositions.get(panel.id);
+          const dragging = !!shownPosition;
+          const selected = editingLayout && layoutSelection.has(panel.id);
+          const singleSelected = selected && selectedPanel === panel;
+          return <section key={panel.id} className={`container-panel ${isNotes ? 'notes-card' : isControl ? 'control-panel-card' : isClock ? 'clock-card' : isTodo ? 'todo-card' : isCalendar ? 'calendar-card' : 'pomodoro-card'}`} aria-label={label} style={panelRect(shownPosition || panel)}
             data-dragging={dragging} data-layout-selected={selected || undefined} tabIndex={editingLayout ? 0 : undefined}
-            onFocus={editingLayout ? () => setLayoutSelection(panel.id) : undefined}
             onPointerDown={!editingLayout && !isNotes ? (e) => {
               if (!e.target.closest('button, input, textarea, select, [contenteditable="true"], .todo-row, .todo-picker, .panel-actions')) begin(e, { panel });
             } : editingLayout ? (e) => { if (!e.target.closest('button')) begin(e, { panel }); } : undefined}
-            onKeyDown={editingLayout ? (e) => { if (e.target === e.currentTarget) adjustByKey(e, panel); } : undefined}>
+            onKeyDown={editingLayout ? (e) => {
+              if (e.target !== e.currentTarget) return;
+              if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); selectLayoutPanel(panel, e); }
+              else adjustByKey(e, panel);
+            } : undefined}>
             {isNotes ? <NotesCard id={panel.id} preview={editingLayout} sample={sample} Icon={Icon} onMove={editingLayout ? undefined : (event) => begin(event, { panel })} onPin={async () => {
               const { id, x, y, width, height } = panel;
               await invoke('set_note_card_pin', { id, rect: { x, y, width, height } });
@@ -1572,17 +1684,16 @@ function Workbench({ saved }) {
               if (editingLayout || controlBusy || gesture.current) return;
               if (action.id === 'settings') openSettings();
               else if (action.id === 'layout') onDesktopEdit.current();
-              else if (action.confirm && action.id !== 'exit_app') setControlConfirm(action);
               else runControl(action);
             }} /> : isClock ? <ClockFace settings={clockSettings} weather={clockWeather} preview={editingLayout} onToggle={trackMenu} onSave={setClockSettings} />
               : <PomodoroFace timer={layout.panels.some(({ id }) => id === panel.id) ? pomodoro : initialTimer} act={actOnPomodoro} preview={editingLayout} Icon={Icon} />}
-            {selected && <button type="button" className="icon-control panel-ghost clock-remove" aria-label={`移除${label}`} title={`移除${label}`} onClick={() => {
+            {singleSelected && <button type="button" className="icon-control panel-ghost clock-remove" aria-label={`移除${label}`} {...desktopTooltip(`移除${label}`)} onClick={() => {
               setDraft(sourcePanels.filter((p) => p.id !== panel.id));
-              setLayoutSelection(null);
+              setLayoutSelection(emptySelection.paths);
               setLayoutError('');
               requestAnimationFrame(() => addWidgetButtons.current[panel.kind]?.focus());
             }}><Icon name="close" /></button>}
-            {(!editingLayout || selected) && renderResizeHandles(panel)}
+            {(!editingLayout || singleSelected) && renderResizeHandles(panel)}
           </section>;
         }
         const actionsId = `panel-actions-${panel.id}`;
@@ -1612,8 +1723,9 @@ function Workbench({ saved }) {
         const paths = sample ? [...sampleFiles] : byGroup.get(panel.id);
         const items = sort.field === 'manual' ? manualItems(paths, panel.manualOrder) : paths;
         if (sort.field !== 'manual') sortItems(items, metadata, sort);
-        const selectedInLayout = editingLayout && layoutSelection === frameId;
-        const dragging = panel.id === movingPanel?.id;
+        const selectedInLayout = editingLayout && layoutSelection.has(frameId);
+        const shownPosition = !sample && shownPositions.get(panel.id);
+        const dragging = !!shownPosition;
         const rect = panelRect(dragging && moving.resize ? shownPosition : panel);
         if (view === 'icons') rect['--icon-size'] = `${iconSize + 4}px`;
         if (view === 'list' && listColumns) {
@@ -1647,7 +1759,7 @@ function Workbench({ saved }) {
                     return <div key={id} className="box-tab-slot">
                       {!editingLayout && editingTitle === id ? titleField : editingLayout ? <span className="box-tab" data-preview-selected={selected}>{name}</span>
                         : <button type="button" className="panel-title box-tab" role="tab" id={`box-tab-${id}`} aria-controls={tabsId} aria-selected={selected} tabIndex={selected ? 0 : -1}
-                          data-box-tab={id} aria-label={name} title={`${name} · 拖动排序，拖出组合可拆分，双击改名`}
+                          data-box-tab={id} aria-label={name} {...desktopTooltip(`${name} · 拖动排序，拖出组合可拆分，双击改名`, '拖动排序，拖出组合可拆分，双击改名')}
                           onPointerDown={(e) => begin(e, { panel, tab: id })}
                           onClick={(e) => { if ((!skipClick.current || e.detail === 0) && !selected) changeStack(panel, { active: id }); }}
                           onDoubleClick={() => { if (!skipClick.current) setEditingTitle(id); }}
@@ -1662,19 +1774,20 @@ function Workbench({ saved }) {
                     </div>;
                   })}
                 </div>
-                <button type="button" className="panel-title box-move" aria-label="移动整个组合" title="拖动移动整个组合"
+                <button type="button" className="panel-title box-move" aria-label="移动整个组合" {...desktopTooltip('拖动移动整个组合')}
+                  aria-pressed={editingLayout ? selectedInLayout : undefined} onClick={editingLayout ? (e) => { if (e.detail === 0) selectLayoutPanel(panel, e); } : undefined}
                   onPointerDown={(e) => begin(e, { panel })} onKeyDown={(e) => adjustByKey(e, panel)} />
               </div> : <div className="col-start-2 min-w-0">
               <h2 className="col-start-2 min-w-0 text-center text-base font-semibold">
-                {editingLayout ? <button className="panel-title mx-auto block max-w-full truncate" aria-pressed={selectedInLayout} title={panel.folder ?? panel.name} type="button" onPointerDown={(e) => begin(e, { panel })} onClick={() => setLayoutSelection(panel.id)} onKeyDown={(e) => adjustByKey(e, panel)}>{panel.name}</button>
-                  : editingTitle === panel.id ? titleField : <button tabIndex={showTitles ? -1 : 0} className={`panel-title mx-auto block truncate ${showTitles ? 'max-w-full' : 'w-full min-h-6'}`} data-box-title={panel.id} aria-label={panel.name} title={showTitles ? `${panel.name}${mappedId ? ` · ${panel.folder}` : ''} · 拖动移动，双击改名` : undefined} type="button" onPointerDown={(e) => begin(e, { panel, combine: true })} onDoubleClick={() => {
+                {editingLayout ? <button className="panel-title mx-auto block max-w-full truncate" aria-pressed={selectedInLayout} {...desktopTooltip(panel.folder ?? panel.name)} type="button" onPointerDown={(e) => begin(e, { panel })} onClick={(e) => { if (e.detail === 0) selectLayoutPanel(panel, e); }} onKeyDown={(e) => adjustByKey(e, panel)}>{panel.name}</button>
+                  : editingTitle === panel.id ? titleField : <button tabIndex={showTitles ? -1 : 0} className={`panel-title mx-auto block truncate ${showTitles ? 'max-w-full' : 'w-full min-h-6'}`} data-box-title={panel.id} aria-label={panel.name} {...desktopTooltip(showTitles ? `${panel.name}${mappedId ? ` · ${panel.folder}` : ''} · 拖动移动，双击改名` : undefined, `${mappedId ? `${panel.folder} · ` : ''}拖动移动，双击改名`)} type="button" onPointerDown={(e) => begin(e, { panel, combine: true })} onDoubleClick={() => {
                   if (!skipClick.current) setEditingTitle(panel.id);
                 }} onKeyDown={(e) => adjustByKey(e, panel)}>{showTitles && panel.name}</button>}
               </h2>
               </div>}
               {!editingLayout && <div className="panel-header-actions col-start-3 flex items-center">
-              {showFolderButtons && <button type="button" className="icon-control panel-ghost" aria-label="在资源管理器中打开当前文件夹" title="在资源管理器中打开当前文件夹" onClick={() => openItem(currentFolder)}><Icon name="folder" /></button>}
-              <button type="button" className="icon-control panel-ghost" popoverTarget={actionsId} aria-label={`${panel.name}：盒子操作`} title="盒子操作"><Icon name="actions" /></button>
+              {showFolderButtons && <button type="button" className="icon-control panel-ghost" aria-label="在资源管理器中打开当前文件夹" {...desktopTooltip('在资源管理器中打开当前文件夹')} onClick={() => openItem(currentFolder)}><Icon name="folder" /></button>}
+              <button type="button" className="icon-control panel-ghost" popoverTarget={actionsId} aria-label={`${panel.name}：盒子操作`} {...desktopTooltip('盒子操作')}><Icon name="actions" /></button>
               <div className="panel-actions" id={actionsId} popover="auto" role="group" aria-label={`${panel.name}的操作`} onToggle={trackMenu}>
                 {active && <button type="button" onClick={(e) => {
                   e.currentTarget.parentElement.hidePopover();
@@ -1738,11 +1851,11 @@ function Workbench({ saved }) {
                 })}
               </ul>
             </div>
-            {active && (!editingLayout || selectedInLayout) && renderResizeHandles(panel)}
+            {active && (!editingLayout || selectedPanel === panel) && renderResizeHandles(panel)}
           </section>
         );
   }
-  const boxes = panels.map((panel) => renderPanel(panel));
+  const boxes = previewPanels.map((panel) => renderPanel(panel));
   return (
     <main ref={workbenchElement} tabIndex={-1} className="workbench" data-winrust={winrust || undefined} data-file-dragging={!!dragged} onPointerDownCapture={(e) => {
       if (e.button === 0 && !gesture.current) skipClick.current = false;
@@ -1766,10 +1879,6 @@ function Workbench({ saved }) {
         setMarquee(null);
       }
     }}>
-      {controlConfirm && <dialog ref={controlDialogElement} style={dialogOffset} className="file-dialog" aria-labelledby="control-dialog-title" aria-describedby="control-dialog-description"
-        onClose={() => setControlConfirm(null)}>
-        <ControlConfirmForm action={controlConfirm} onCancel={() => controlDialogElement.current.close()} onConfirm={() => runControl(controlConfirm)} />
-      </dialog>}
       {fileRename && <input ref={renameInput} className="file-name-field" data-centered={fileRename.centered} data-desktop={fileRename.row.matches('.desktop-tile')}
         aria-label={fileRename.paths.length === 1 ? '文件名' : `批量重命名 ${fileRename.paths.length} 项：共同名称`}
         maxLength={255} readOnly={fileBusy} defaultValue={fileRename.initialName}
@@ -1810,18 +1919,29 @@ function Workbench({ saved }) {
           </div>
         </aside>
         <section className="layout-workspace" aria-labelledby="layout-preview-title">
-          <div className="layout-preview-heading">
-            <h2 id="layout-preview-title">桌面预览</h2>
+          <header className="layout-preview-header">
+            <div className="layout-preview-heading">
+              <h2 id="layout-preview-title">桌面预览</h2>
+              {hasTaskbar && <p className="layout-taskbar-key">深色边带为任务栏保留区</p>}
+            </div>
+            <p className="layout-taskbar-key">拖动空白处框选，或按住 Ctrl 点选组件</p>
+            <span className="sr-only" role="status">已选 {selectedPanels.length} 个组件</span>
+            {screens.length > 1 && <div className="layout-screen-list" role="group" aria-label="选择显示器">
+              {screens.map((area, index) => <button key={area.id} className="control layout-screen" type="button" aria-pressed={area === previewArea} onClick={() => switchPreview(area)}>
+                {index + 1} 号屏{area === primary ? ' · 主屏' : ''}
+              </button>)}
+            </div>}
+            {screens.length > 1 && <div className="layout-screen-list" role="group" aria-label={selectedPanel ? `移动 ${selectedPanel.name}` : '选中单个组件后可移到其他屏'}>
+              {screens.map((area, index) => area !== previewArea && <button key={area.id} className="control layout-screen" type="button" disabled={!selectedPanel} onClick={() => moveToScreen(selectedPanel, area, index + 1)}>移到 {index + 1} 号屏</button>)}
+            </div>}
             <p className="layout-message" role="status">{layoutError || shapeError || (panels.length < frames.length ? '部分组件放不下，原布局仍已保留。' : '')}</p>
-          </div>
+          </header>
           <div className="layout-preview-area">
             <div className="layout-preview-space" ref={editorSpace}>
-              <div className="layout-stage" ref={editorStage} style={{ width: bounds.width * previewScale, height: bounds.height * previewScale, backgroundColor: wallpaper?.color }} onPointerDown={(e) => {
-                if (!e.target.closest('.container-panel')) setLayoutSelection(null);
-              }}>
-                <div className="layout-canvas" style={{ width: bounds.width, height: bounds.height, transform: `scale(${previewScale})`, '--layout-inverse-scale': 1 / previewScale }}>
+              <div className="layout-stage" ref={editorStage} style={{ width: previewFrame.width * previewScale, height: previewFrame.height * previewScale, backgroundColor: wallpaper?.color }} onPointerDown={beginLayoutMarquee}>
+                <div className="layout-canvas" style={{ left: -previewFrame.x * previewScale, top: -previewFrame.y * previewScale,
+                  width: bounds.width, height: bounds.height, transform: `scale(${previewScale})`, '--layout-inverse-scale': 1 / previewScale }}>
                   {wallpaperLayers}
-                  {screens.length > 1 && screens.map((area) => <div key={area.id} className="layout-monitor" aria-hidden="true" style={panelRect(area)} />)}
                   {boxes}
                   {placementPreview}
                   {guides?.map(({ axis, at, from, to }) => <div key={axis} className="layout-guide" data-axis={axis} aria-hidden="true" style={axis === 'x'
@@ -1829,7 +1949,9 @@ function Workbench({ saved }) {
                     : { left: from, top: at, width: to - from }} />)}
                   {adding && <div className="placement-preview" aria-hidden="true" data-valid={fitsArea(adding, panels)} style={panelRect(adding)} />}
                 </div>
-                {!panels.length && !adding && <p className="layout-empty"><span>将组件拖到这里</span></p>}
+                {hasTaskbar && <div className="layout-taskbar" aria-hidden="true" style={{ borderWidth: taskbarInsets.map((size) => `${size * previewScale}px`).join(' ') }} />}
+                {marquee?.layout && <div className="selection-marquee" aria-hidden="true" style={{ left: marquee.left, top: marquee.top, width: marquee.width, height: marquee.height }} />}
+                {!previewPanels.length && !adding && <p className="layout-empty"><span>将组件拖到这里</span></p>}
               </div>
             </div>
           </div>
@@ -1867,10 +1989,11 @@ function FloatingNote({ id, window }) {
 
 const noteWindow = isTauri() ? getCurrentWindow() : null;
 const floatingId = noteWindow?.label.startsWith('note-card-') ? noteWindow.label.slice('note-card-'.length) : null;
+if (noteWindow?.label === 'main' || floatingId) startDesktopTooltips();
 const root = createRoot(document.getElementById('root'));
 async function start() {
-  if (noteWindow?.label === 'exit-confirm') {
-    root.render(<ExitConfirmation />);
+  if (noteWindow?.label.startsWith('control-confirm-')) {
+    root.render(<ControlConfirmation actionId={noteWindow.label.slice('control-confirm-'.length)} />);
     return;
   }
   let saved;

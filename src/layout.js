@@ -41,27 +41,30 @@ export function fits({ x, y, width, height }, panels, bounds) {
 }
 
 export function magneticPlacement(position, panels, bounds, resize) {
-  return snapPlacement(position, panels, bounds, resize, 0).position;
+  return snapPlacement([position], panels, bounds, resize, 0).positions[0];
 }
 
 export function guidedPlacement(position, panels, bounds, resize, tolerance = 8) {
-  return snapPlacement(position, panels, bounds, resize, tolerance);
+  const { positions, guides } = snapPlacement([position], panels, bounds, resize, tolerance);
+  return { position: positions[0], guides };
 }
 
-function snapPlacement(position, panels, bounds, resize, guideTolerance) {
+export function guidedGroupPlacement(positions, panels, bounds, tolerance = 8) {
+  return snapPlacement(positions, panels, bounds, undefined, tolerance);
+}
+
+function snapPlacement(positions, panels, bounds, resize, guideTolerance) {
   function offsets(axis, size, cross, crossSize, leading, trailing) {
     const moveStart = !resize || resize.includes(leading);
     const moveEnd = !resize || resize.includes(trailing);
     const alignments = new Map();
     if (!moveStart && !moveEnd) return { moves: [0], alignments };
-    const start = position[axis], end = start + position[size];
-    const near = position[cross], far = near + position[crossSize];
     const moves = new Set();
-    const addAlignment = (edge, target, panel, gap) => {
+    const addAlignment = (edge, target, panel, gap, member) => {
       const delta = target - edge;
       if (Math.abs(delta) > (guideTolerance || SNAP_STEP / 2)) return;
       if (!alignments.has(delta) || gap < alignments.get(delta).gap) {
-        alignments.set(delta, { at: target, from: panel[cross], to: panel[cross] + panel[crossSize], gap });
+        alignments.set(delta, { at: target, from: panel[cross], to: panel[cross] + panel[crossSize], gap, member });
       }
       moves.add(delta);
     };
@@ -70,21 +73,25 @@ function snapPlacement(position, panels, bounds, resize, guideTolerance) {
       const target = Math.max(0, Math.round(gap / SNAP_STEP) * SNAP_STEP);
       if (target !== gap) moves.add((target - gap) * direction);
     };
-    if (moveStart) addGap(start, 1);
-    if (moveEnd) addGap(bounds[size] - end, -1);
-    for (const panel of panels) {
-      const crossGap = Math.max(panel[cross] - far, near - panel[cross] - panel[crossSize]);
-      const first = panel[axis], last = first + panel[size];
-      if (guideTolerance || (resize && crossGap <= MAX_GAP)) {
-        const gap = Math.max(0, crossGap);
-        for (const edge of [first, last]) {
-          if (moveStart) addAlignment(start, edge, panel, gap);
-          if (moveEnd) addAlignment(end, edge, panel, gap);
+    for (const [member, position] of positions.entries()) {
+      const start = position[axis], end = start + position[size];
+      const near = position[cross], far = near + position[crossSize];
+      if (moveStart) addGap(start, 1);
+      if (moveEnd) addGap(bounds[size] - end, -1);
+      for (const panel of panels) {
+        const crossGap = Math.max(panel[cross] - far, near - panel[cross] - panel[crossSize]);
+        const first = panel[axis], last = first + panel[size];
+        if (guideTolerance || (resize && crossGap <= MAX_GAP)) {
+          const gap = Math.max(0, crossGap);
+          for (const edge of [first, last]) {
+            if (moveStart) addAlignment(start, edge, panel, gap, member);
+            if (moveEnd) addAlignment(end, edge, panel, gap, member);
+          }
         }
+        if (crossGap >= 0) continue;
+        if (moveStart) addGap(start - last, 1);
+        if (moveEnd) addGap(first - end, -1);
       }
-      if (crossGap >= 0) continue;
-      if (moveStart) addGap(start - last, 1);
-      if (moveEnd) addGap(first - end, -1);
     }
     moves.add(0);
     return { moves: [...moves], alignments };
@@ -101,19 +108,29 @@ function snapPlacement(position, panels, bounds, resize, guideTolerance) {
       || Math.hypot(x, y) - Math.hypot(a, b);
   });
   for (const [dx, dy] of pairs) {
-    const candidate = dx || dy ? placement(position, dx, dy, resize) : position;
-    if (resize && (candidate.width !== position.width + (resize.includes('w') ? -dx : dx)
-      || candidate.height !== position.height + (resize.includes('n') ? -dy : dy))) continue;
-    if (!fits(candidate, panels, bounds)) continue;
+    const candidates = dx || dy ? positions.map((rect) => placement(rect, dx, dy, resize)) : positions;
+    if (resize) {
+      const [position] = positions, [candidate] = candidates;
+      if (candidate.width !== position.width + (resize.includes('w') ? -dx : dx)
+        || candidate.height !== position.height + (resize.includes('n') ? -dy : dy)) continue;
+    }
+    // Group members share a translation, so their existing separation cannot change.
+    if (!candidates.every((rect) => fits(rect, panels, bounds))) continue;
     const guides = [];
     if (guideTolerance) {
       const x = xs.alignments.get(dx), y = ys.alignments.get(dy);
-      if (x) guides.push({ axis: 'x', at: x.at, from: Math.min(x.from, candidate.y), to: Math.max(x.to, candidate.y + candidate.height) });
-      if (y) guides.push({ axis: 'y', at: y.at, from: Math.min(y.from, candidate.x), to: Math.max(y.to, candidate.x + candidate.width) });
+      if (x) {
+        const { y: top, height } = candidates[x.member];
+        guides.push({ axis: 'x', at: x.at, from: Math.min(x.from, top), to: Math.max(x.to, top + height) });
+      }
+      if (y) {
+        const { x: left, width } = candidates[y.member];
+        guides.push({ axis: 'y', at: y.at, from: Math.min(y.from, left), to: Math.max(y.to, left + width) });
+      }
     }
-    return { position: candidate, guides };
+    return { positions: candidates, guides };
   }
-  return { position, guides: [] };
+  return { positions, guides: [] };
 }
 
 export function freePosition(panels, bounds, { width, height } = DEFAULT_SIZE) {

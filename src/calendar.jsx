@@ -1,5 +1,6 @@
 import React, { useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { calendarDay, calendarOptions, calendarToday, dayLabels, FIRST_YEAR, LAST_YEAR, monthDays, setCalendarDone, todosByDay } from './calendar.js';
+import { desktopTooltip } from './file-path-tooltip.js';
 import { dateKey } from './todo-state.js';
 import './calendar.css';
 
@@ -151,13 +152,13 @@ export function CalendarCard({ panel, preview, Icon, onToggle, saveOptions, todo
     closeDay();
   }}>
     <header className="calendar-header">
-      <button type="button" className="calendar-tool calendar-prev" aria-label="上个月" title="上个月" disabled={year === FIRST_YEAR && monthIndex === 0} onClick={() => slideMonth(-1)}><Icon name="chevron" /></button>
-      <button ref={monthButton} type="button" className="calendar-month" popoverTarget={`${prefix}-jump`} aria-label={`${title}，跳转年月`} title="跳转年月" onClick={() => { setJumpYear(String(year)); setJumpMonth(monthIndex + 1); }}>
+      <button type="button" className="calendar-tool calendar-prev" aria-label="上个月" {...desktopTooltip('上个月')} disabled={year === FIRST_YEAR && monthIndex === 0} onClick={() => slideMonth(-1)}><Icon name="chevron" /></button>
+      <button ref={monthButton} type="button" className="calendar-month" popoverTarget={`${prefix}-jump`} aria-label={`${title}，跳转年月`} {...desktopTooltip('跳转年月')} onClick={() => { setJumpYear(String(year)); setJumpMonth(monthIndex + 1); }}>
         {title}<span><Icon name="chevron" /></span>
       </button>
-      <button type="button" className="calendar-tool" aria-label="下个月" title="下个月" disabled={year === LAST_YEAR && monthIndex === 11} onClick={() => slideMonth(1)}><Icon name="chevron" /></button>
+      <button type="button" className="calendar-tool" aria-label="下个月" {...desktopTooltip('下个月')} disabled={year === LAST_YEAR && monthIndex === 11} onClick={() => slideMonth(1)}><Icon name="chevron" /></button>
       <button type="button" className="calendar-today" onClick={() => { const now = new Date(); setToday(dateKey(now)); showMonth(now.getFullYear(), now.getMonth()); }}>今天</button>
-      <button type="button" className="calendar-tool calendar-settings-trigger" popoverTarget={`${prefix}-settings`} aria-label="日历设置" title="日历设置"><Icon name="gear" /></button>
+      <button type="button" className="calendar-tool calendar-settings-trigger" popoverTarget={`${prefix}-settings`} aria-label="日历设置" {...desktopTooltip('日历设置')}><Icon name="gear" /></button>
       <div id={`${prefix}-jump`} className="panel-actions calendar-popup calendar-jump" popover="auto" role="dialog" aria-label="跳转年月" onToggle={onToggle}>
         <form onSubmit={(event) => {
           event.preventDefault();
@@ -191,7 +192,8 @@ export function CalendarCard({ panel, preview, Icon, onToggle, saveOptions, todo
         const outside = date.getMonth() !== monthIndex;
         return <button className="calendar-day" key={key} type="button" tabIndex={focusKey === key ? 0 : -1} disabled={date.getFullYear() < FIRST_YEAR || date.getFullYear() > LAST_YEAR}
           data-outside={outside || undefined} aria-current={key === today ? 'date' : undefined} aria-pressed={key === selectedKey} aria-haspopup="dialog" aria-controls={`${prefix}-agenda`}
-          aria-label={[dateTitle(date), full, open.length ? `${open.length} 条待办` : ''].filter(Boolean).join('，')} title={[dateTitle(date), full, ...open.map(({ item }) => item.title)].filter(Boolean).join('\n')}
+          aria-label={[dateTitle(date), full, open.length ? `${open.length} 条待办` : ''].filter(Boolean).join('，')}
+          {...desktopTooltip([dateTitle(date), full, ...open.map(({ item }) => item.title)].filter(Boolean).join('\n'))}
           onFocus={() => setFocused(key)} onClick={(event) => openDay(date, event.currentTarget)}>
           <span className="calendar-date-row"><span className="calendar-number">{date.getDate()}</span>{open.length > 0 && <span className="calendar-count">{open.length}</span>}</span>
           {label && <span className="calendar-annotation" data-kind={kind}>{label}</span>}

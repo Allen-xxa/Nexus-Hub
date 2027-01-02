@@ -1,5 +1,11 @@
-param([switch]$SelfCheck)
+param([switch]$SelfCheck, [switch]$NoPause)
 $ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'wait-nexus-exit.ps1')
+trap {
+    Write-Error -ErrorRecord $_ -ErrorAction Continue
+    Wait-NexusExit -Skip:($NoPause -or $SelfCheck)
+    exit 1
+}
 Add-Type @'
 using System;
 using System.Runtime.InteropServices;
@@ -109,7 +115,7 @@ try {
     $output = Join-Path $PSScriptRoot 'nexus-desktop-marquee.json'
     ConvertTo-Json -InputObject $samples -Depth 8 | Set-Content -LiteralPath $output -Encoding UTF8
     Write-Host "Saved: $output"
-    [void](Read-Host 'Press Enter to close')
 } finally {
     if ($previous -ne [IntPtr]::Zero) { [void][DesktopHit]::SetThreadDpiAwarenessContext($previous) }
 }
+Wait-NexusExit -Skip:$NoPause

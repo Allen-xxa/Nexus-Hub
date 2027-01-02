@@ -1,6 +1,7 @@
 import React, { useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clockCalendar } from './clock-calendar.js';
 import { chinaDate, clockKey, clockOptions, loadClockAlerts, loadClockIndices, loadClockWeather, openWeatherGuide, searchCities } from './clock-weather.js';
+import { desktopTooltip } from './file-path-tooltip.js';
 import { storage } from './storage.js';
 
 const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
@@ -108,13 +109,13 @@ export default function ClockFace({ settings, weather, preview, onToggle, onSave
   const alerts = details?.alerts?.items.filter((item) => !(item.expires <= now.getTime())) ?? [];
   const WeatherSummary = detailed && !preview ? 'button' : 'div';
   return <>
-    {!preview && <button type="button" className="icon-control clock-settings-button" aria-label="时钟设置" title="时钟设置" aria-expanded={!!source} aria-controls={source ? settingsId : undefined} onClick={(event) => setSource(source ? null : event.currentTarget)}><Gear /></button>}
+    {!preview && <button type="button" className="icon-control clock-settings-button" aria-label="时钟设置" {...desktopTooltip('时钟设置')} aria-expanded={!!source} aria-controls={source ? settingsId : undefined} onClick={(event) => setSource(source ? null : event.currentTarget)}><Gear /></button>}
     <div className="clock-header">
       <time className="clock-time" dateTime={time}><span className="clock-digits">{time}</span></time>
-      {settings.weather && <WeatherSummary className="clock-weather" data-alert-color={alerts[0]?.color ?? undefined} {...(detailed && !preview ? { type: 'button', popoverTarget: detailsId, title: '查看天气预警与生活指数', 'aria-label': `查看天气详情${alerts.length ? `，${alerts.length}条预警` : ''}` } : {})}>
-        {data ? <><span className="clock-temperature">{`${data.min} ~ ${data.max}°C`}</span><span className="clock-condition" title={condition}><WeatherMark condition={data.condition} /><span>{condition}</span></span></>
+      {settings.weather && <WeatherSummary className="clock-weather" data-alert-color={alerts[0]?.color ?? undefined} {...(detailed && !preview ? { type: 'button', popoverTarget: detailsId, ...desktopTooltip('查看天气预警与生活指数'), 'aria-label': `查看天气详情${alerts.length ? `，${alerts.length}条预警` : ''}` } : {})}>
+        {data ? <><span className="clock-temperature">{`${data.min} ~ ${data.max}°C`}</span><span className="clock-condition" {...desktopTooltip(condition)}><WeatherMark condition={data.condition} /><span>{condition}</span></span></>
           : <span>{!settings.city ? '请在设置中选择地区' : weather?.day === today ? '天气暂不可用' : '正在获取天气…'}</span>}
-        {alerts.length > 0 && <span className="clock-alert-label" title={alerts[0].headline}>{alerts[0].title}{alerts.length > 1 && ` +${alerts.length - 1}`}</span>}
+        {alerts.length > 0 && <span className="clock-alert-label" {...desktopTooltip(alerts[0].headline)}>{alerts[0].title}{alerts.length > 1 && ` +${alerts.length - 1}`}</span>}
       </WeatherSummary>}
     </div>
     <div className="clock-calendar">

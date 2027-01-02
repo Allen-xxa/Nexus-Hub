@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { desktopTooltip } from './file-path-tooltip.js';
 import { changeTimer, initialTimer, phases, remainingTime } from './pomodoro-timer.js';
 
 function chime(audio) {
@@ -84,8 +85,8 @@ export function PomodoroFace({ timer, act, preview, Icon }) {
     <div className="pomodoro-readout">
       <span className="pomodoro-time" role="timer" aria-label={`剩余 ${Math.floor(seconds / 60)} 分 ${seconds % 60} 秒`}>{time}</span>
       <div className="pomodoro-controls" inert={preview}>
-        <button type="button" className="pomodoro-toggle" onClick={() => act('toggle')} aria-label={toggleLabel} title={toggleLabel}><Icon name={running ? 'pause' : 'play'} /></button>
-        <button type="button" className="pomodoro-reset" disabled={!running && !paused} onClick={() => act('reset')} aria-label={`重置${label}`} title={`重置${label}`}><Icon name="reset" /></button>
+        <button type="button" className="pomodoro-toggle" onClick={() => act('toggle')} aria-label={toggleLabel} {...desktopTooltip(toggleLabel)}><Icon name={running ? 'pause' : 'play'} /></button>
+        <button type="button" className="pomodoro-reset" disabled={!running && !paused} onClick={() => act('reset')} aria-label={`重置${label}`} {...desktopTooltip(`重置${label}`)}><Icon name="reset" /></button>
       </div>
     </div>
     <div className="pomodoro-track" aria-hidden="true"><span style={{ width: `${completed ? 0 : 100 * Math.min(1, remaining / duration)}%` }} /></div>
